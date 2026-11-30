@@ -1,250 +1,453 @@
 #!/bin/sh
-# Make tvlauncher LG's Home until the next reboot (on), or put back what was Home before (off).
-# RAM-only: a bind mount over LG's Home program, the same way CleanYourTV's stand-in works on webOS 6.
-# The app manager then starts tvlauncher as com.webos.app.home, as root and outside the app jail.
+# tvlauncher Home integration: Flutter Home (webOS 25) and original legacy path.
+# Packages include the original takeover-legacy.sh for native Home systems.
+# Uses the existing boot.sh and installs the dedicated LS2 playback role if absent.
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin:$PATH
 D=$(cd "$(dirname "$0")" && pwd)
-EXE=/usr/bin/com.webos.app.home
-MARK=/tmp/tvlauncher-home
+LEGACY=$D/takeover-legacy.sh
+ID=com.webos.app.home
+HOME_DIR=/usr/palm/applications/$ID
+STAGE=/tmp/tvlauncher-home25-app
+MARK=/tmp/tvlauncher-home25-owned
+COMMON_MARK=/tmp/tvlauncher-home
 CRASHES=/tmp/tvlauncher-crashes
 WATCH_PID=/tmp/tvlauncher-watch.pid
 WATCH_LOG=/tmp/tvlauncher-watch.log
+HOOK=/var/lib/webosbrew/init.d/20-tvlauncher-home
 CYTV=/media/developer/cleanyourtv
-luna() { luna-send -n 1 -w 5000 "$@" </dev/null; }
-# The app manager starts Home again as soon as it exits, from whatever file is mounted at that moment.
-stop_home() {
-  pkill -f "^$EXE"
-  sleep 2
+MADE=$D/made-cytv-disable
+ROLE=/var/luna-service2/roles.d/tvlauncher.role.json
+MANIFEST=/var/luna-service2/manifests.d/tvlauncher.json
+SAM=luna://com.webos.applicationManager
+PAYLOAD='{"id":"com.webos.app.home"}'
+
+say() { printf '%s\n' "$*"; }
+fail() { say "ERROR: $*" >&2; return 1; }
+stamp() { cut -d' ' -f1 /proc/uptime; }
+# Avoid luna-send -w: on this firmware it has produced empty responses.
+# Bound the call externally and retain stderr and the actual exit status.
+call() {
+    python3 - "$SAM/$1" "$2" "${3:-8}" <<'PYTHON'
+import subprocess, sys
+try:
+    r = subprocess.run(['luna-send','-n','1',sys.argv[1],sys.argv[2]],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=float(sys.argv[3]))
+except subprocess.TimeoutExpired as e:
+    if e.stdout: sys.stdout.buffer.write(e.stdout)
+    if e.stderr: sys.stderr.buffer.write(e.stderr)
+    print('luna-send timed out: '+sys.argv[1], file=sys.stderr)
+    sys.exit(124)
+if r.stdout: sys.stdout.buffer.write(r.stdout)
+if r.stderr: sys.stderr.buffer.write(r.stderr)
+if r.returncode or not r.stdout:
+    print('luna-send exit=%s, stdout bytes=%s: %s' % (r.returncode,len(r.stdout),sys.argv[1]),file=sys.stderr)
+sys.exit(r.returncode or (0 if r.stdout else 1))
+PYTHON
+}
+ok() { printf '%s\n' "$1" | grep -Eq '"returnValue"[[:space:]]*:[[:space:]]*true'; }
+mounted() { grep -q " $HOME_DIR " /proc/mounts; }
+owned() { [ -f "$MARK" ] && [ -f "$HOME_DIR/.tvlauncher-home25" ] && mounted; }
+
+refresh() {
+    expected=$1
+    payload=$PAYLOAD
+    if grep -q '"forceBlockSystemApp"' /etc/palm/schemas/sam/applicationManager.blockSystemApp.schema 2>/dev/null; then
+        payload='{"id":"com.webos.app.home","forceBlockSystemApp":false}'
+    fi
+    say "[$(stamp)] Refreshing SAM: blockSystemApp"
+    block=$(call blockSystemApp "$payload" 2>&1)
+    say "$block"
+    # Always attempt release, even when block fails or times out.
+    say "[$(stamp)] Refreshing SAM: releaseBlockSystemApp"
+    released=0
+    for attempt in 1 2 3; do
+        release=$(call releaseBlockSystemApp "$PAYLOAD" 2>&1)
+        say "$release"
+        if ok "$release" || printf '%s' "$release" | grep -Eiq 'not.{0,40}blocked'; then
+            released=1; break
+        fi
+        sleep 1
+    done
+    [ "$released" = 1 ] || { fail 'Could not release Home in SAM'; return 1; }
+    if ! ok "$block" && ! printf '%s' "$block" | grep -Eiq 'already.{0,40}blocked'; then
+        fail 'blockSystemApp failed'; return 1
+    fi
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        info=$(call getAppInfo "$PAYLOAD" 2>&1)
+        if ok "$info" && printf '%s' "$info" | grep -Eq '"type"[[:space:]]*:[[:space:]]*"'"$expected"'"'; then
+            if [ "$expected" = flutter ] || printf '%s' "$info" | grep -Eq '"main"[[:space:]]*:[[:space:]]*"[^" ]*tvlauncher"'; then
+                say "[$(stamp)] SAM reports $expected Home."; return 0
+            fi
+        fi
+        sleep 1
+    done
+    say "$info"
+    fail "SAM did not report expected $expected Home"
 }
 
-# Home started by the app manager is running, or this launches it, unless the TV started on an input or an app.
-start_home_if_free() {
-  i=0
-  while pgrep -f "^$EXE" >/dev/null && [ $i -lt 12 ]; do usleep 250000; i=$((i + 1)); done
-  usleep 500000
-  pgrep -f "^$EXE" >/dev/null && return 0
-  fg=$(luna luna://com.webos.applicationManager/getForegroundAppInfo '{}' | sed -n 's/.*"appId" *: *"\([^"]*\)".*/\1/p')
-  if [ -z "$fg" ] || [ "$fg" = com.webos.app.home ]; then
-    luna luna://com.webos.applicationManager/launch '{"id":"com.webos.app.home"}' >/dev/null
-  fi
+# Scan procfs in one process, instead of spawning hundreds of utilities.
+process_home() {
+    python3 - "$1" "$D" "$HOME_DIR" "$STAGE" <<'PYTHON'
+import os, signal, sys, json
+mode, d, home, stage = sys.argv[1:]
+paths = {p+'/tvlauncher' for p in (d,home,stage)}
+found = False
+for pid in os.listdir('/proc'):
+    if not pid.isdigit(): continue
+    try:
+        with open('/proc/'+pid+'/cmdline','rb') as f:
+            args = f.read().decode(errors='replace').rstrip('\0').split('\0')
+        if not args or not args[0]: continue
+        flutter = args[:3] == ['/usr/bin/flutter-client','-i','com.webos.app.home']
+        if mode == 'stop-flutter':
+            match = flutter
+        else:
+            exe = os.readlink('/proc/'+pid+'/exe').removesuffix(' (deleted)')
+            match = exe in paths
+            if mode == 'native-running' and match:
+                # A hidden preload is not a successful foreground launch.
+                if len(args) > 1 and args[1].startswith('--'): match = False
+                if len(args) > 1:
+                    try:
+                        if json.loads(args[1]).get('reason') == 'preload': match = False
+                    except (ValueError, AttributeError): pass
+        if not match: continue
+        if mode == 'native-running': found = True; break
+        os.kill(int(pid),signal.SIGTERM)
+    except (OSError, ValueError): continue
+sys.exit(0 if mode != 'native-running' or found else 1)
+PYTHON
 }
-
-# Crashes of the launcher in the last minute: it appends the time (seconds) of each one to $CRASHES.
-crashes() {
-  n=0
-  [ -f $CRASHES ] || { echo 0; return; }
-  now=$(date +%s)
-  while read -r t; do
-    [ -n "$t" ] && [ $((now - t)) -le 60 ] && n=$((n + 1))
-  done < $CRASHES
-  echo $n
+stop_flutter_home() { process_home stop-flutter; }
+stop_tvlauncher() { process_home stop-native; }
+launch() {
+    kind=${1:-flutter}
+    for attempt in 1 2 3; do
+        say "[$(stamp)] SAM launch ($kind), attempt $attempt"
+        reply=$(call launch "$PAYLOAD" 8 2>&1)
+        rc=$?
+        say "[$(stamp)] launch exit=$rc: $reply"
+        if ok "$reply"; then return 0; fi
+        # SAM can time out after it has already spawned the process.
+        if [ "$kind" = native ] && process_home native-running; then
+            say "[$(stamp)] native Home process exists despite launch response."
+            return 0
+        fi
+        [ "$attempt" = 3 ] || sleep 1
+    done
+    return 1
 }
-
-# LG's role for Home's program, plus the bus names LG's media player library registers (those of Native Jelly's
-# role): without them the live TV player cannot start.
-ROLES=/usr/share/ls2/roles
-ROLE=/tmp/tvlauncher-home-role.json
-role_on() {
-  [ -f $ROLES/pub/com.webos.app.home.json ] || return 0
-  cat > $ROLE <<'EOF'
+foreground() {
+    call getForegroundAppInfo '{}' | sed -n 's/.*"appId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+}
+watch_alive() {
+    [ -s "$WATCH_PID" ] || return 1
+    pid=$(cat "$WATCH_PID")
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" -gt 1 ] || return 1
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    tr '\000' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -Fxq watch || return 1
+    tr '\000' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -Eq '(^|/)takeover\.sh$' || return 1
+    kill -0 "$pid" 2>/dev/null
+}
+stop_watch() {
+    if [ "${WATCHER:-}" != 1 ] && watch_alive; then kill "$pid" 2>/dev/null || :; fi
+    rm -f "$WATCH_PID"
+}
+start_watch() {
+    watch_alive && return 0
+    rm -f "$CRASHES"
+    # Do not let the detached watcher inherit the activation lock (fd 9).
+    (exec 9>&-; exec sh "$D/takeover.sh" watch) </dev/null >>"$WATCH_LOG" 2>&1 &
+    echo $! > "$WATCH_PID"
+}
+watch() {
+    while sleep 2; do
+        owned && [ -f "$COMMON_MARK" ] || exit 0
+        now=$(date +%s)
+        count=0
+        if [ -f "$CRASHES" ]; then
+            while read -r t; do
+                case "$t" in ''|*[!0-9]*) continue ;; esac
+                [ "$t" -le "$now" ] && [ $((now-t)) -le 60 ] && count=$((count+1))
+            done < "$CRASHES"
+        fi
+        if [ "$count" -ge 3 ]; then
+            say "$(date): three crashes in a minute; restoring LG Home."
+            WATCHER=1 sh "$D/takeover.sh" off
+            exit $?
+        fi
+    done
+}
+role_ready() {
+    # Install only when both files are absent; never overwrite a working/custom role.
+    if [ ! -e "$ROLE" ] && [ ! -e "$MANIFEST" ]; then
+        [ "$D" = /media/developer/tvlauncher ] || { fail 'Unexpected installation directory'; return 1; }
+        mkdir -p /var/luna-service2/roles.d /var/luna-service2/manifests.d || return 1
+        cat > "$ROLE.new" <<'JSON'
 {
-    "role": {
-        "exeName": "/usr/bin/com.webos.app.home",
-        "type": "privileged",
-        "allowedNames": ["", "com.webos.app.home", "com.webos.media.client.*", "com.webos.rm.client.*", "com.webos.pipeline.*",
-            "com.webos.pipe.avmuteclient.*", "com.webos.vt.*", "com.webos.chromium.media.*", "com.webos.avconnector.*"]
-    },
+    "exeName": "/media/developer/tvlauncher/tvlauncher",
+    "type": "privileged",
+    "allowedNames": [
+        "",
+        "tvlauncher.player",
+        "com.webos.media.client.*",
+        "com.webos.rm.client.*",
+        "com.webos.pipeline.*",
+        "com.webos.pipe.avmuteclient.*",
+        "com.webos.vt.*",
+        "com.webos.chromium.media.*",
+        "com.webos.avconnector.*"
+    ],
     "permissions": [
-        {"service": "com.webos.app.home", "inbound": ["*"], "outbound": ["*"]},
-        {"service": "", "inbound": ["com.webos.service.videosinkmanager", "com.webos.service.tv.display"],
-            "outbound": ["com.webos.service.videosinkmanager", "com.webos.service.tv.display"]},
-        {"service": "com.webos.media.client.*", "inbound": ["com.webos.media"], "outbound": ["com.webos.media"]},
-        {"service": "com.webos.rm.client.*", "inbound": ["com.webos.media"], "outbound": ["com.webos.media"]},
-        {"service": "com.webos.pipeline.*", "inbound": ["com.webos.pipelinectrl.*"], "outbound": ["com.webos.pipelinectrl.*"]},
-        {"service": "com.webos.pipe.avmuteclient.*", "inbound": [], "outbound": ["com.webos.service.avmutemanager"]},
-        {"service": "com.webos.vt.*", "inbound": ["*"], "outbound": ["*"]},
-        {"service": "com.webos.chromium.media.*", "inbound": [], "outbound": ["*"]},
-        {"service": "com.webos.avconnector.*", "inbound": ["com.webos.service.videooutput", "com.webos.service.audio"],
-            "outbound": ["com.webos.service.videooutput", "com.webos.service.audio", "com.webos.service.utp.extinputs"]}
+        {
+            "service": "",
+            "inbound": [
+                "*"
+            ],
+            "outbound": [
+                "*"
+            ]
+        },
+        {
+            "service": "tvlauncher.player",
+            "inbound": [
+                "*"
+            ],
+            "outbound": [
+                "*"
+            ]
+        },
+        {
+            "service": "com.webos.media.client.*",
+            "inbound": [
+                "com.webos.media"
+            ],
+            "outbound": [
+                "com.webos.media"
+            ]
+        },
+        {
+            "service": "com.webos.rm.client.*",
+            "inbound": [
+                "com.webos.media"
+            ],
+            "outbound": [
+                "com.webos.media"
+            ]
+        },
+        {
+            "service": "com.webos.pipeline.*",
+            "inbound": [
+                "com.webos.pipelinectrl.*"
+            ],
+            "outbound": [
+                "com.webos.pipelinectrl.*"
+            ]
+        },
+        {
+            "service": "com.webos.pipe.avmuteclient.*",
+            "inbound": [],
+            "outbound": [
+                "com.webos.service.avmutemanager"
+            ]
+        },
+        {
+            "service": "com.webos.vt.*",
+            "inbound": [
+                "*"
+            ],
+            "outbound": [
+                "*"
+            ]
+        },
+        {
+            "service": "com.webos.chromium.media.*",
+            "inbound": [],
+            "outbound": [
+                "*"
+            ]
+        },
+        {
+            "service": "com.webos.avconnector.*",
+            "inbound": [
+                "com.webos.service.videooutput",
+                "com.webos.service.audio"
+            ],
+            "outbound": [
+                "com.webos.service.videooutput",
+                "com.webos.service.audio",
+                "com.webos.service.utp.extinputs"
+            ]
+        }
     ]
 }
-EOF
-  for d in pub prv; do
-    [ -f $ROLES/$d/com.webos.app.home.json ] && mount --bind $ROLE $ROLES/$d/com.webos.app.home.json
-  done
-  ls-control scan-services >/dev/null 2>&1
+JSON
+        [ "$?" = 0 ] || return 1
+        cat > "$MANIFEST.new" <<'JSON'
+{
+    "id": "tvlauncher",
+    "version": "1.0.0",
+    "roleFiles": [
+        "/var/luna-service2/roles.d/tvlauncher.role.json"
+    ]
 }
-role_off() {
-  for d in pub prv; do
-    grep -q "$ROLES/$d/com.webos.app.home.json" /proc/mounts && umount $ROLES/$d/com.webos.app.home.json
-  done
-  ls-control scan-services >/dev/null 2>&1
-}
-
-# Early start. LG's Home is up at about 18 s into a boot, but webosbrew's hooks only run at 35 s or later, so the boot hook alone
-# leaves LG's Home on screen for ~20 s. Two things run earlier (the idea is Luma's, see THIRD-PARTY-NOTICES.md): ls-hubd reads
-# /var/luna-service2 at core-boot-done (~13 s) and starts a dynamic service as root on the first call, and LG's compositor loads
-# a key-filter script (the key filters in configd) within seconds of boot. The script calls the service, whose program is
-# $EARLY_SH: it runs `takeover.sh early`. Everything is best effort; boot.sh at ~35 s is still there as the fallback.
-EARLY_NAME=com.webos.service.tvlauncherearly
-EARLY_DIR=${EARLY_DIR:-/var/lib/tvlauncher}
-EARLY_SH=$EARLY_DIR/early.sh
-EARLY_JS=$EARLY_DIR/home-filter.js
-LS2=${LS2:-/var/luna-service2}
-KEYFILTERS=com.webos.surfacemanager.keyFilters
-configs() { luna-send -n 1 -w 5000 luna://com.webos.service.config/"$1" "$2" </dev/null; }
-# The filter list as one JSON line, or nothing when configd does not answer.
-filters_get() {
-  configs getConfigs "{\"configNames\":[\"$KEYFILTERS\"]}" | tr -d '\n' |
-    sed -n "s/.*\"$KEYFILTERS\": *\(\[[^]]*\]\).*/\1/p"
-}
-# Our entry out of the list, and added again when $1 is on.
-filters_set() {
-  list=$(filters_get)
-  [ -n "$list" ] || return 1
-  new=$(printf '%s' "$list" | sed 's/, *{[^}]*tvlauncherKey[^}]*}//g; s/{[^}]*tvlauncherKey[^}]*} *,\{0,1\}//g')
-  [ "$1" = on ] && new=$(printf '%s' "$new" | sed "s|\]\$|,{\"handler\":\"tvlauncherKey\",\"file\":\"$EARLY_JS\"}]|")
-  [ "$new" = "$list" ] || configs setConfigs "{\"configs\":{\"$KEYFILTERS\":$new}}" >/dev/null
-}
-early_on() {
-  mkdir -p $EARLY_DIR $LS2/services.d $LS2/roles.d $LS2/api-permissions.d $LS2/manifests.d || return 1
-  printf '#!/bin/sh\nexec sh "%s/takeover.sh" early\n' "$D" > $EARLY_SH && chmod 755 $EARLY_SH
-  cat > $EARLY_JS <<'EOF2'
-/* tvlauncher: asks the early-start service to make the launcher Home while the TV boots. Keys pass through unchanged. */
-var tvlauncherBooting = false;
-var tvlauncherTries = 0;
-function tvlauncherPing() {
-  if (!tvlauncherBooting || tvlauncherTries >= 20) return;
-  tvlauncherTries++;
-  genericTimer.set(2000, tvlauncherPing);
-  lunaCall.send('com.webos.service.tvlauncherearly', '/prepare', '{}', function () {});
-}
-function init() {
-  try {
-    lunaCall.subscribe('com.webos.bootManager', '/getBootStatus', '{}', function (payload) {
-      try {
-        var r = typeof payload === 'string' ? JSON.parse(payload) : payload;
-        if (!r || !r.returnValue || !r.signals) return;
-        if (r.signals['boot-done']) tvlauncherBooting = false;
-        else if (!tvlauncherTries && !tvlauncherBooting) { tvlauncherBooting = true; tvlauncherPing(); }
-      } catch (e) { console.warn('tvlauncher filter: ' + e); }
-    }, true);
-  } catch (e) { console.warn('tvlauncher filter: ' + e); }
-}
-function tvlauncherKey() { return KeyPolicy.NextPolicy; }
-EOF2
-  printf '[D-BUS Service]\nName=%s\nExec=%s\nType=dynamic\n' $EARLY_NAME $EARLY_SH > $LS2/services.d/$EARLY_NAME.service
-  cat > $LS2/roles.d/$EARLY_NAME.json <<EOF2
-{"exeName":"$EARLY_SH","type":"regular","allowedNames":["$EARLY_NAME"],"permissions":[{"service":"$EARLY_NAME","inbound":["com.webos.starfish.keyfilters"],"outbound":[]}]}
-EOF2
-  echo "{\"all\":[\"$EARLY_NAME/prepare\"]}" > $LS2/api-permissions.d/$EARLY_NAME.json
-  cat > $LS2/manifests.d/$EARLY_NAME.json <<EOF2
-{"id":"$EARLY_NAME","version":"1.0.0","serviceFiles":["$LS2/services.d/$EARLY_NAME.service"],"roleFiles":["$LS2/roles.d/$EARLY_NAME.json"],"apiPermissionFiles":["$LS2/api-permissions.d/$EARLY_NAME.json"]}
-EOF2
-  ls-control scan-volatile-dirs >/dev/null 2>&1
-  filters_set on
-}
-early_off() {
-  filters_set off
-  rm -f $LS2/services.d/$EARLY_NAME.service $LS2/roles.d/$EARLY_NAME.json $LS2/api-permissions.d/$EARLY_NAME.json \
-    $LS2/manifests.d/$EARLY_NAME.json $EARLY_SH $EARLY_JS
-  ls-control scan-volatile-dirs >/dev/null 2>&1
-}
-
-HOOK=/var/lib/webosbrew/init.d/20-tvlauncher-home
-MADE=$D/made-cytv-disable
-case "$1" in
-boot)
-  # Start as Home at every boot (webosbrew's init.d runs boot.sh). CleanYourTV, when installed, would put its own Home back at
-  # boot, so its own switch for LG's Home (a DISABLE file) is set, and removed again only if we set it.
-  case "$2" in
-  on)
-    [ -d /var/lib/webosbrew ] || { echo "webosbrew (the Homebrew Channel's startup) is missing"; exit 1; }
-    mkdir -p /var/lib/webosbrew/init.d
-    chmod 755 "$D/boot.sh"
-    if [ -d $CYTV ] && [ ! -e $CYTV/DISABLE ]; then touch $CYTV/DISABLE && touch "$MADE"; fi
-    ln -sf "$D/boot.sh" $HOOK
-    early_on || echo "the early start could not be set up; Home starts at the webosbrew hook instead"
-    ;;
-  off)
-    rm -f $HOOK
-    early_off
-    if [ -f "$MADE" ]; then rm -f $CYTV/DISABLE "$MADE"; fi
-    ;;
-  status) [ -L $HOOK ] ;;
-  *) echo "usage: $0 boot on|off|status"; exit 2 ;;
-  esac
-  ;;
-watch)
-  # Started by `on`. Three crashes within a minute put LG's Home back, or the Home key would stay dead.
-  echo $$ > $WATCH_PID
-  while sleep 2; do
-    [ -f $MARK ] || exit 0
-    if [ "$(crashes)" -ge 3 ]; then
-      echo "$(date): the launcher crashed three times in a minute; LG's Home is back" >> $WATCH_LOG
-      WATCHER=1 sh "$D/takeover.sh" off
-      exit 0
+JSON
+        [ "$?" = 0 ] || return 1
+        mv "$ROLE.new" "$ROLE" || return 1
+        mv "$MANIFEST.new" "$MANIFEST" || { rm -f "$ROLE"; return 1; }
+        say 'Installed webOS 25 LS2 playback role.'
     fi
-  done
-  ;;
-early)
-  # From the early service, as root, ~15 s into a boot: only the mount and stopping LG's Home (the app manager starts it again,
-  # now as the launcher). Opens nothing, so an input the TV starts on stays. Silent exit when the boot option is not on.
-  exec 9>/tmp/tvlauncher-early.lock
-  flock -w 10 9 || exit 1
-  [ -f $MARK ] && exit 0
-  [ -e "$D/NOBOOT" ] || [ ! -L $HOOK ] || [ ! -x "$D/tvlauncher" ] && exit 1
-  mount --bind "$D/tvlauncher" $EXE || exit 1
-  role_on
-  touch $MARK
-  rm -f $CRASHES
-  (sh "$D/takeover.sh" watch </dev/null >/dev/null 2>&1 &)
-  pkill -f "^$EXE"
-  start_home_if_free
-  echo "$(date): early start, uptime $(cut -d' ' -f1 /proc/uptime)" >> /tmp/tvlauncher-early.log
-  ;;
-on)
-  if [ -f $MARK ]; then
-    # boot.sh after the early start: only what the early start leaves out
-    [ -n "$BOOT" ] && { pkill -f "[c]leanyourtv/watchdog.sh"; start_home_if_free; [ -f "$D/debloat.sh" ] && sh "$D/debloat.sh" apply </dev/null >/dev/null 2>&1; exit 0; }
-    echo "already Home; run off first"; exit 1
-  fi
-  [ -x "$D/tvlauncher" ] || { echo "$D/tvlauncher missing"; exit 1; }
-  # CleanYourTV's watchdog would see its stand-in gone and put its own Home back
-  pkill -f "[c]leanyourtv/watchdog.sh"
-  mount --bind "$D/tvlauncher" $EXE || exit 1
-  role_on
-  touch $MARK
-  rm -f $CRASHES
-  (sh "$D/takeover.sh" watch </dev/null >/dev/null 2>&1 &)
-  # whatever runs as Home now: CleanYourTV's stand-in and the web launcher it opened, or LG's Home
-  pkill -f "^/bin/sh $EXE"
-  pkill -f "[l]una-send -i -a com.webos.app.home"
-  luna luna://com.palm.webappmanager/killApp '{"appId":"com.webos.app.home"}' >/dev/null
-  stop_home
-  # At boot the TV may start on an input or an app: Home must not cover that
-  fg=$(luna luna://com.webos.applicationManager/getForegroundAppInfo '{}' | sed -n 's/.*"appId" *: *"\([^"]*\)".*/\1/p')
-  if [ -z "$BOOT" ] || [ -z "$fg" ] || [ "$fg" = com.webos.app.home ]; then
-    luna luna://com.webos.applicationManager/launch '{"id":"com.webos.app.home"}'
-  fi
-  # the ads and telemetry groups chosen in the launcher's settings (all off until one is switched on)
-  [ -f "$D/debloat.sh" ] && sh "$D/debloat.sh" apply </dev/null >/dev/null 2>&1
-  ;;
-off)
-  [ -f $MARK ] || { echo "not Home"; exit 1; }
-  [ -n "$WATCHER" ] || { [ -f $WATCH_PID ] && kill "$(cat $WATCH_PID)" 2>/dev/null; }
-  rm -f $WATCH_PID
-  # lazy: the running launcher keeps its file busy until it is stopped below
-  umount -l $EXE || { echo "umount $EXE failed"; exit 1; }
-  role_off
-  rm -f $MARK
-  # LG's own Home needs the services debloat.sh stops
-  [ -f "$D/debloat.sh" ] && sh "$D/debloat.sh" off </dev/null >/dev/null 2>&1
-  stop_home
-  [ -f $CYTV/watchdog.sh ] && ! pgrep -f "[c]leanyourtv/watchdog.sh" >/dev/null &&
-    (sh $CYTV/watchdog.sh </dev/null >/dev/null 2>&1 &)
-  sleep 1
-  luna luna://com.webos.applicationManager/launch '{"id":"com.webos.app.home"}'
-  ;;
-*) echo "usage: $0 on|off"; exit 2 ;;
-esac
+    [ -s "$ROLE" ] && [ -s "$MANIFEST" ] || {
+        fail 'Dedicated LS2 playback role/manifest missing; restore the working files first.'; return 1;
+    }
+    # Do not change or broaden the previously tested playback permissions.
+    ls-control scan-volatile-dirs >/dev/null 2>&1 || say 'Warning: LS2 rescan failed; existing role may still be active.'
+}
+restore() {
+    if mounted; then
+        owned || { fail 'Home is mounted by another integration; refusing to unmount'; return 1; }
+        umount "$HOME_DIR" || umount -l "$HOME_DIR" || return 1
+    elif [ ! -f "$MARK" ]; then
+        say 'No webOS 25 takeover active.'; return 0
+    fi
+    mounted && { fail 'Home mount still active'; return 1; }
+    stop_watch
+    stop_tvlauncher
+    refresh flutter || { say 'Recovery incomplete. Run off again or reboot fully.'; return 1; }
+    rm -f "$MARK" "$COMMON_MARK" "$CRASHES"
+    if [ -f "$D/debloat.sh" ]; then sh "$D/debloat.sh" off </dev/null >/dev/null 2>&1; fi
+    if [ -f "$CYTV/watchdog.sh" ] && ! pgrep -f '[c]leanyourtv/watchdog.sh' >/dev/null; then
+        (exec 9>&-; exec sh "$CYTV/watchdog.sh") </dev/null >/dev/null 2>&1 &
+    fi
+    launch || { say 'Stock manifest restored; press Home or reboot.'; return 1; }
+    say 'Stock Home restored.'
+}
+activate() {
+    if [ -n "${BOOT:-}" ] && [ -e "$D/NOBOOT" ]; then return 0; fi
+    [ -x "$D/tvlauncher" ] || { fail 'tvlauncher executable missing'; return 1; }
+    if owned; then
+        # Adopt the already working takeover25.sh mount without restarting it.
+        touch "$COMMON_MARK" || return 1
+        start_watch
+        say 'webOS 25 Home takeover already active (adopted).'
+        return 0
+    fi
+    if mounted || [ -f "$MARK" ]; then fail 'Existing mount or unfinished takeover; use status/off first'; return 1; fi
+    grep -Eq '"type"[[:space:]]*:[[:space:]]*"flutter"' "$HOME_DIR/appinfo.json" || { fail 'Stock Home is not Flutter'; return 1; }
+    [ ! -e "$COMMON_MARK" ] || { fail 'Another takeover marker exists'; return 1; }
+    say "[$(stamp)] takeover started (BOOT=${BOOT:-0})"
+    role_ready || return 1
+    fg=$(foreground)
+    say "[$(stamp)] initial foreground: ${fg:-unknown}"
+    mkdir -p "$STAGE" || return 1
+    ln -sf "$D/tvlauncher" "$STAGE/tvlauncher" || return 1
+    for f in icon.png splash.png; do
+        [ ! -f "$HOME_DIR/$f" ] || cp "$HOME_DIR/$f" "$STAGE/$f" || return 1
+    done
+    cat > "$STAGE/appinfo.json" <<'JSON'
+{
+    "id": "com.webos.app.home",
+    "version": "2.0.0",
+    "vendor": "tvlauncher",
+    "title": "Home",
+    "type": "native",
+    "main": "tvlauncher",
+    "icon": "icon.png",
+    "largeIcon": "icon.png",
+    "visible": false,
+    "appCategory": ["home"],
+    "resolution": "1920x1080",
+    "noSplashOnLaunch": true,
+    "nativeLifeCycleInterfaceVersion": 2,
+    "handlesRelaunch": false,
+    "lockable": false,
+    "requiredACG": ["application.launcher", "application.query", "lunabus.query"]
+}
+JSON
+    [ "$?" = 0 ] || return 1
+    touch "$STAGE/.tvlauncher-home25" || return 1
+    touch "$MARK" || return 1
+    stop_tvlauncher
+    if ! mount --bind "$STAGE" "$HOME_DIR"; then rm -f "$MARK"; return 1; fi
+    if [ -f "$CYTV/watchdog.sh" ]; then
+        pkill -f '[c]leanyourtv/watchdog.sh' 2>/dev/null || :
+    fi
+    if ! owned || ! refresh native; then
+        say 'Activation failed; restoring stock Home.'; restore; return 1
+    fi
+    stop_flutter_home
+    sleep 1
+    touch "$COMMON_MARK" || { restore; return 1; }
+    # At boot, respect an already active input/application.
+    if [ -z "${BOOT:-}" ] || [ -z "$fg" ] || [ "$fg" = "$ID" ]; then
+        if ! launch native; then
+            say 'Launch failed; restoring stock Home.'; restore; return 1
+        fi
+    fi
+    start_watch
+    if [ -f "$D/debloat.sh" ]; then sh "$D/debloat.sh" apply </dev/null >/dev/null 2>&1; fi
+    say 'webOS 25 Home takeover active.'
+}
+# Keep the original GUI startup switch and boot.sh contract.
+boot25() {
+    case "${1:-status}" in
+        on)
+            [ -d /var/lib/webosbrew ] || { fail 'webosbrew startup directory missing'; return 1; }
+            [ -f "$D/boot.sh" ] || { fail 'Original boot.sh missing'; return 1; }
+            role_ready || return 1
+            if mounted && ! owned; then fail 'Home mounted by another integration'; return 1; fi
+            if [ -e "$HOOK" ] || [ -L "$HOOK" ]; then
+                [ "$(readlink "$HOOK")" = "$D/boot.sh" ] || { fail 'Unexpected existing boot hook'; return 1; }
+            fi
+            mkdir -p /var/lib/webosbrew/init.d || return 1
+            chmod 755 "$D/boot.sh" || return 1
+            if [ -d "$CYTV" ] && [ ! -e "$CYTV/DISABLE" ]; then
+                touch "$CYTV/DISABLE" && touch "$MADE" || return 1
+            fi
+            ln -sf "$D/boot.sh" "$HOOK" || return 1
+            if owned; then touch "$COMMON_MARK" && start_watch; fi
+            say 'Start as Home enabled (normal webosbrew boot hook; no early-start filter).'
+            ;;
+        off)
+            if [ -e "$HOOK" ] || [ -L "$HOOK" ]; then
+                [ "$(readlink "$HOOK")" = "$D/boot.sh" ] || { fail 'Unexpected existing boot hook'; return 1; }
+                rm -f "$HOOK" || return 1
+            fi
+            if [ -f "$MADE" ]; then rm -f "$CYTV/DISABLE" "$MADE"; fi
+            say 'Start as Home disabled.'
+            ;;
+        status) [ -L "$HOOK" ] ;;
+        *) fail 'Usage: takeover.sh boot on|off|status'; return 2 ;;
+    esac
+}
+# Stock Flutter Home or the currently mounted, previously tested replacement.
+# Never select the legacy executable method just because our mounted manifest is native.
+if [ -f "$MARK" ] || [ -f "$HOME_DIR/.tvlauncher-home25" ] ||
+    grep -Eq '"type"[[:space:]]*:[[:space:]]*"flutter"' "$HOME_DIR/appinfo.json" 2>/dev/null; then
+    case "${1:-status}" in
+        watch) watch; exit $? ;;
+        early) exit 0 ;; # legacy early path is deliberately not used on Flutter Home
+        status)
+            if mounted; then grep " $HOME_DIR " /proc/mounts; else say 'Home directory is not bind-mounted.'; fi
+            owned && say 'webOS 25 takeover active.'
+            [ -L "$HOOK" ] && say 'Start as Home enabled.'
+            call getAppInfo "$PAYLOAD"; exit $? ;;
+    esac
+    # Serialize changes from GUI, boot and crash recovery.
+    exec 9>/tmp/tvlauncher-home25.lock || exit 1
+    command -v flock >/dev/null 2>&1 || { fail 'flock is required for safe Home operations'; exit 1; }
+    flock -w 90 9 || { fail 'Another Home operation is running'; exit 1; }
+    case "${1:-status}" in
+        prepare) role_ready ;;
+        on) activate ;;
+        off) restore ;;
+        boot) boot25 "${2:-status}" ;;
+        *) say 'Usage: takeover.sh on|off|status|boot on|off|status'; exit 2 ;;
+    esac
+else
+    [ "${1:-}" != prepare ] || exit 0
+    [ -f "$LEGACY" ] || { fail 'Legacy takeover script missing'; exit 1; }
+    exec sh "$LEGACY" "$@"
+fi

@@ -24,6 +24,8 @@ Press Home to pick up where you left off on Jellyfin or Plex, see what’s on li
 
 ## Install on your TV
 
+This fork adds experimental LG C4 / webOS 25 support. See [the C4 integration notes](docs/webos25.md) for tested behavior, installation, early startup and rollback.
+
 You need a **rooted LG TV with the Homebrew Channel** and **root SSH access with a key**. This replaces the Home screen; it’s not a store app. The guide describes the `main` branch. Check the [release notes](CHANGELOG.md) for what’s in your download.
 
 1. Download `tvlauncher-<version>-webos-arm.tar.gz` from [Releases](https://github.com/Mokto/tvlauncher/releases) and unpack it.

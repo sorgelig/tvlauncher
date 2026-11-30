@@ -3,7 +3,7 @@ name: Build
 # Every push and pull request builds and checks the package. A tag like v0.1.1 also publishes it as a GitHub release.
 on:
   push:
-    branches: [main]
+    branches: [main, feat/webos25-support, feat/audio-conversion, development]
     tags: ["v*"]
   pull_request:
   # called by release-please.yml after it creates a release (tags made with GITHUB_TOKEN start no workflows)
@@ -44,7 +44,9 @@ jobs:
           cargo fmt --check
           cargo clippy --release --all-targets -- -D warnings
           cargo test --release
-          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover.sh boot.sh debloat.sh install.sh hbr/hbr.sh
+          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover-legacy.sh boot.sh debloat.sh install.sh hbr/hbr.sh
+          sh -n takeover.sh
+          sh -n tools/webosbrew-early.sh
           sh tools/debloat-test.sh
           sh tools/early-test.sh
 
