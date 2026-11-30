@@ -630,8 +630,7 @@ pub fn configure(setting: bool) {
     SETTING.store(setting, Ordering::Release);
     RECEIVER.store(setting && sound_output_is_receiver(), Ordering::Release);
     let dir = std::path::Path::new("/media/developer/tvlauncher");
-    let native = !dir.join("LEGACY_DTS").exists()
-        && (dir.join("NATIVE_DTS").exists() || tv_has_native_dts());
+    let native = !dir.join("LEGACY_DTS").exists() && (dir.join("NATIVE_DTS").exists() || tv_has_native_dts());
     NATIVE_DTS.store(native, Ordering::Release);
     crate::sdl::log(&format!("lossless: native DTS {native}"));
 }
