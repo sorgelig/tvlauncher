@@ -6,8 +6,8 @@ Dolby Digital Plus in playback information.
 
 | Output | Nominal bitrate |
 | --- | ---: |
-| Mono | 192 kb/s |
-| Stereo | 256 kb/s |
+| Mono | 768 kb/s |
+| Stereo | 1536 kb/s |
 | 5.1 | 3072 kb/s |
 
 7.1 is mixed to 5.1 as before. Direct AC-3/E-AC-3/AAC, DTS and HBR routes
@@ -28,6 +28,7 @@ The old package does not enable the E-AC-3 encoder.
 
 Host FFmpeg 7.1 successfully encoded 3072 kb/s at 48, 44.1 and 32 kHz.
 At 48 kHz the encoder produces 4096-byte packets of 512 samples
-(~10.67 ms). The packaged FFmpeg 9.0.2 ARM build and ARC playback are
-not yet tested. Restore the matching binary and libraries from development
+(~10.67 ms) at 3072 kb/s. The C4 user confirmed playback and the new
+bitrate display on the prior surround build. The higher mono and stereo
+bitrates still require TV testing. Restore the matching binary and libraries from development
 if playback fails.

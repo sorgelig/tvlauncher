@@ -121,6 +121,13 @@ jobs:
           if-no-files-found: error
           path: |
             dist/*.tar.gz*
+
+      # Keep corresponding library sources available without bloating the installable download.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tvlauncher-library-sources
+          if-no-files-found: error
+          path: |
             dist/ffmpeg-*.tar.xz
             dist/libass-sources.tar.xz
 

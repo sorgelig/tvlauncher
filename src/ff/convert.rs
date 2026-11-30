@@ -4,7 +4,7 @@
 //! own bytes and converts nothing. The idea is SchulzCode/WebOS-Jellyfin-Native's (0BSD).
 //!
 //! **Output.** Mono, stereo or 5.1 E-AC-3 at the source's own rate (48, 44.1 or 32 kHz):
-//! 3072 kb/s for 5.1, 256 kb/s for stereo, 192 kb/s for mono. 7.1 folds into 5.1
+//! 3072 kb/s for 5.1, 1536 kb/s for stereo, 768 kb/s for mono. 7.1 folds into 5.1
 //! (each back channel joins its side channel at -3 dB). At high bitrates the encoder may
 //! use fewer than six blocks per frame; the FIFO uses the encoder's actual frame size.
 //! CPU load and LG receiver compatibility need measurement on the C4.
@@ -320,8 +320,8 @@ impl Fifo {
 /// The E-AC-3 bit rate for an output width.
 pub fn eac3_bitrate(channels: usize) -> i64 {
     match channels {
-        1 => 192_000,
-        2 => 256_000,
+        1 => 768_000,
+        2 => 1_536_000,
         _ => 3_072_000,
     }
 }
@@ -343,7 +343,7 @@ pub struct ConversionInfo {
 impl ConversionInfo {
     pub fn describe(self) -> String {
         match self.measured_kbps {
-            Some(kbps) => format!("E-AC3 {} · {kbps} kbps (local)", self.layout),
+            Some(kbps) => format!("E-AC3 {} · {kbps} kbps", self.layout),
             None => format!("E-AC3 {} · {} kbps (target)", self.layout, self.target_kbps),
         }
     }
@@ -857,7 +857,7 @@ mod tests {
     fn bitrates_follow_the_output_width() {
         assert_eq!(
             (eac3_bitrate(1), eac3_bitrate(2), eac3_bitrate(6)),
-            (192_000, 256_000, 3_072_000)
+            (768_000, 1_536_000, 3_072_000)
         );
     }
 }
