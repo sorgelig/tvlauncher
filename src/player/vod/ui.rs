@@ -1107,6 +1107,7 @@ fn font_for(g: &Gfx, line: &str) -> *mut Opaque {
 pub struct AudioRow {
     pub index: i64,
     pub name: String,
+    pub format: String,
     pub lang: String,
 }
 
@@ -1898,7 +1899,7 @@ pub fn shot(g: &Gfx, what: &str, surface: Option<&Surf>) {
             let facts = [
                 ("Playing", "the file as it is (Direct Play)"),
                 ("Picture", "H.265   ·   3840x2160   ·   Dolby Vision profile 8"),
-                ("Sound", "English - EAC3 5.1"),
+                ("Sound", "E-AC3 5.1"),
                 ("Sent", "as it is"),
                 ("Subtitles", "English · Full"),
                 ("Buffered", "1.5 s ahead"),

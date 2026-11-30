@@ -26,7 +26,7 @@ pub struct Track {
     pub forced: bool,
     /// Plex: where the server serves the track (`/library/streams/<id>`).
     pub key: String,
-    /// Subtitles for the deaf and hard of hearing; the track's own title, and its format ("SRT").
+    /// Subtitles for the deaf and hard of hearing; the track's own title, and its technical format.
     pub sdh: bool,
     pub title: String,
     pub format: String,
@@ -46,6 +46,28 @@ impl Track {
             format: String::new(),
         }
     }
+}
+
+/// The source audio format, independent of the track's title or language.
+pub fn audio_format(codec: &str, channels: i64) -> String {
+    let codec = match codec.to_ascii_lowercase().as_str() {
+        "" => return "Unknown audio format".into(),
+        "truehd" => "TrueHD".into(),
+        "ac3" => "AC3".into(),
+        "eac3" => "E-AC3".into(),
+        "dca" | "dts" => "DTS".into(),
+        _ => codec.to_uppercase(),
+    };
+    let layout = match channels {
+        1 => "Mono".into(),
+        2 => "Stereo".into(),
+        6 => "5.1".into(),
+        7 => "6.1".into(),
+        8 => "7.1".into(),
+        n if n > 0 => format!("{n}ch"),
+        _ => return codec,
+    };
+    format!("{codec} {layout}")
 }
 
 /// A subtitle codec as the menu shows it, from FFmpeg's, Jellyfin's or Plex's name for it.
@@ -285,6 +307,16 @@ pub fn clock(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_audio_format() {
+        assert_eq!(audio_format("truehd", 8), "TrueHD 7.1");
+        assert_eq!(audio_format("eac3", 6), "E-AC3 5.1");
+        assert_eq!(audio_format("dts", 2), "DTS Stereo");
+        assert_eq!(audio_format("flac", 1), "FLAC Mono");
+        assert_eq!(audio_format("aac", 0), "AAC");
+        assert_eq!(audio_format("", 6), "Unknown audio format");
+    }
 
     #[test]
     fn the_clock_stops_while_held() {

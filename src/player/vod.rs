@@ -305,6 +305,7 @@ impl Player {
                     t.audio.push(AudioRow {
                         index: i64::from(a.stream),
                         name: format!("{}{note}", a.name),
+                        format: a.format.clone(),
                         lang: a.lang.clone(),
                     });
                 }
@@ -327,6 +328,7 @@ impl Player {
                     .map(|a| AudioRow {
                         index: a.index,
                         name: a.name.clone(),
+                        format: a.format.clone(),
                         lang: a.lang.clone(),
                     })
                     .collect(),
@@ -1422,12 +1424,12 @@ fn info_lines(
         crate::ts::Codec::Vp9 => "VP9",
         _ => "H.264",
     };
-    let audio_name = tracks
+    let audio_format = tracks
         .audio
         .iter()
         .find(|a| Some(a.index) == choice.audio)
         .or(tracks.audio.first())
-        .map_or("None".to_string(), |a| a.name.clone());
+        .map_or("None".to_string(), |a| a.format.clone());
     let (mode, conversion) = audio_route;
     let route = match (src, mode) {
         (Source::Server(_), _) => "as the server sends it",
@@ -1457,7 +1459,7 @@ fn info_lines(
             "Picture".into(),
             format!("{codec}   ·   {}x{}{range}", size >> 16, size & 0xffff),
         ),
-        ("Sound".into(), audio_name),
+        ("Sound".into(), audio_format),
         ("Sent".into(), conversion.map_or_else(|| route.into(), |c| c.describe())),
         ("Subtitles".into(), format!("{sub}{timing}")),
         ("Buffered".into(), format!("{:.1} s ahead", ahead_s.max(0.0))),
