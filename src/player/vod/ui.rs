@@ -32,8 +32,8 @@ pub const AUDIO_PLAY: i32 = (1 << 30) | 261;
 /// LG's channel codes take precedence over SDL's translated Page Up/Down symbols.
 fn chapter_key(sym: i32, wcode: u32) -> Option<i32> {
     match (sym, wcode) {
-        (_, 402 | 410) => Some(1),
-        (_, 403 | 411) => Some(-1),
+        (_, 402 | 410 | 480) => Some(1),
+        (_, 403 | 411 | 481) => Some(-1),
         (K_PAGEUP, _) => Some(1),
         (K_PAGEDOWN, _) => Some(-1),
         _ => None,
@@ -49,6 +49,8 @@ fn chapter_keys_follow_channel_direction() {
     assert_eq!(chapter_key(K_PAGEUP, 403), Some(-1));
     assert_eq!(chapter_key(0, 410), Some(1));
     assert_eq!(chapter_key(0, 411), Some(-1));
+    assert_eq!(chapter_key(0, 480), Some(1));
+    assert_eq!(chapter_key(0, 481), Some(-1));
     assert_eq!(chapter_key(K_LEFT, 0), None);
 }
 
