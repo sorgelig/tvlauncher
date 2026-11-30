@@ -755,6 +755,18 @@ impl Player {
                     film::report(it, Note::Progress, pos, paused, direct, false);
                     osd.show();
                 }
+            } else if let Some(Fk::Chapter(d)) = key {
+                let cur = seek.map_or(pos, |s| s.0 * TICKS);
+                if let Some(to) = extras::chapter_step(&it.chapters, cur, d) {
+                    // The seek preview uses whole seconds; round up so a fractional chapter start
+                    // is not mistaken for the previous chapter on another key press.
+                    seek = Some(((to + TICKS - 1) / TICKS, Instant::now()));
+                    scrub = None;
+                    level = 0;
+                    menu = None;
+                    osd.focus = None;
+                    osd.show();
+                }
             } else if let Some(m) = menu.as_mut() {
                 let opt = match m.picked() {
                     Some(Pick::Opt(o)) => Some(*o),
@@ -958,20 +970,6 @@ impl Player {
                 match key {
                     Some(Fk::Up) => osd.show(),
                     Some(Fk::Down) if seek.is_none() => osd.focus_buttons(),
-                    Some(Fk::Chapter(d)) if !it.chapters.is_empty() => {
-                        let cur = seek.map_or(pos, |s| s.0 * TICKS);
-                        let now = extras::chapter_at(&it.chapters, cur);
-                        // Back goes to the start of this chapter, unless it began just now.
-                        let to = match (d, now) {
-                            (d, Some(i)) if d < 0 && cur - it.chapters[i].start > 4 * TICKS => Some(i),
-                            (d, Some(i)) if d < 0 => i.checked_sub(1),
-                            (_, i) => Some(i.map_or(0, |i| i + 1)).filter(|i| *i < it.chapters.len()),
-                        };
-                        if let Some(c) = to.map(|i| &it.chapters[i]) {
-                            seek = Some((c.start / TICKS, Instant::now()));
-                            osd.show();
-                        }
-                    }
                     Some(Fk::Toggle) if seek.is_some() => {
                         let to = scrub.as_ref().map_or(seek.map_or(0, |s| s.0), |s| s.at as i64);
                         log(&format!("film: seek from {} s to {to} s (OK)", pos / TICKS));

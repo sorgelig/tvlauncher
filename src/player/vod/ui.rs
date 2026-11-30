@@ -29,6 +29,27 @@ pub enum Fk {
 
 pub const AUDIO_PLAY: i32 = (1 << 30) | 261;
 
+/// LG's channel codes take precedence over SDL's translated Page Up/Down symbols.
+fn chapter_key(sym: i32, wcode: u32) -> Option<i32> {
+    match (sym, wcode) {
+        (_, 427) => Some(1),
+        (_, 428) => Some(-1),
+        (K_PAGEUP, _) => Some(1),
+        (K_PAGEDOWN, _) => Some(-1),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn chapter_keys_follow_channel_direction() {
+    assert_eq!(chapter_key(K_PAGEUP, 0), Some(1));
+    assert_eq!(chapter_key(K_PAGEDOWN, 0), Some(-1));
+    assert_eq!(chapter_key(K_PAGEDOWN, 427), Some(1));
+    assert_eq!(chapter_key(K_PAGEUP, 428), Some(-1));
+    assert_eq!(chapter_key(K_LEFT, 0), None);
+}
+
 /// The remote while a title plays.
 pub fn fkey() -> Option<Fk> {
     if STOP.load(Ordering::SeqCst) || crate::lifecycle::RELAUNCH.load(Ordering::SeqCst) {
@@ -56,12 +77,16 @@ pub fn fkey() -> Option<Fk> {
             }
             return Some(Fk::Back);
         }
+        if let Some(d) = chapter_key(sym, wcode) {
+            if e.key_repeat() {
+                continue;
+            }
+            return Some(Fk::Chapter(d));
+        }
         match (sym, wcode) {
             // 415 and 19 are the remote's Play and Pause
             (K_RETURN | K_KP_ENTER, _) => return Some(Fk::Toggle),
             (AUDIO_PLAY, _) | (_, 415 | 19) => return Some(Fk::Pause),
-            (K_PAGEDOWN, _) => return Some(Fk::Chapter(1)),
-            (K_PAGEUP, _) => return Some(Fk::Chapter(-1)),
             (K_LEFT, _) => return Some(Fk::Step(-1)),
             (K_RIGHT, _) => return Some(Fk::Step(1)),
             (_, 412) => return Some(Fk::Seek(-30)),
