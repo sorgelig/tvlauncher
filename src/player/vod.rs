@@ -892,7 +892,15 @@ impl Player {
                     info_at = Instant::now();
                     let ahead = (last[1] - clock.now().as_nanos() as i64) as f64 / 1e9;
                     let sel = menu.as_ref().and_then(|m| m.sel);
-                    let lines = info_lines(src, &tracks, choice, video, profile, lossless_mode, ahead);
+                    let lines = info_lines(
+                        src,
+                        &tracks,
+                        choice,
+                        video,
+                        profile,
+                        (lossless_mode, run.q.conversion_info()),
+                        ahead,
+                    );
                     menu = Some(Menu::info(g, page_name, lines, sel));
                 }
             } else if osd.focus.is_some() {
@@ -913,7 +921,15 @@ impl Player {
                             Some(Btn::Info) => Some(Menu::info(
                                 g,
                                 page_name,
-                                info_lines(src, &tracks, choice, video, profile, lossless_mode, ahead),
+                                info_lines(
+                                    src,
+                                    &tracks,
+                                    choice,
+                                    video,
+                                    profile,
+                                    (lossless_mode, run.q.conversion_info()),
+                                    ahead,
+                                ),
                                 None,
                             )),
                             None => None,
@@ -1390,7 +1406,7 @@ fn info_lines(
     choice: &Choice,
     video: crate::ts::Codec,
     dv_profile: Option<u8>,
-    mode: lossless::Mode,
+    audio_route: (lossless::Mode, Option<crate::ff::convert::ConversionInfo>),
     ahead_s: f64,
 ) -> Vec<(String, String)> {
     let size = SIZE.load(Ordering::SeqCst);
@@ -1412,15 +1428,13 @@ fn info_lines(
         .find(|a| Some(a.index) == choice.audio)
         .or(tracks.audio.first())
         .map_or("None".to_string(), |a| a.name.clone());
+    let (mode, conversion) = audio_route;
     let route = match (src, mode) {
         (Source::Server(_), _) => "as the server sends it",
         (_, lossless::Mode::TrueHd) => "unconverted to the receiver (TrueHD as MAT)",
         (_, lossless::Mode::Dts) => "unconverted to the receiver (DTS)",
         (_, lossless::Mode::DtsCore) => "the DTS core, unconverted to the receiver",
-        (Source::File(d), _) => match d.info.audio.iter().find(|a| Some(i64::from(a.stream)) == choice.audio) {
-            Some(a) if a.how == crate::ff::demux::How::Convert => "converted to Dolby Digital Plus on the TV",
-            _ => "as it is",
-        },
+        (Source::File(_), _) => "as it is",
     };
     let sub = choice
         .sub
@@ -1444,7 +1458,7 @@ fn info_lines(
             format!("{codec}   ·   {}x{}{range}", size >> 16, size & 0xffff),
         ),
         ("Sound".into(), audio_name),
-        ("Sent".into(), route.into()),
+        ("Sent".into(), conversion.map_or_else(|| route.into(), |c| c.describe())),
         ("Subtitles".into(), format!("{sub}{timing}")),
         ("Buffered".into(), format!("{:.1} s ahead", ahead_s.max(0.0))),
     ]);

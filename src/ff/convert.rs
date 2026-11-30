@@ -332,6 +332,68 @@ pub unsafe fn can_convert(cp: *const AVCodecParameters) -> bool {
     AC3_RATES.contains(&(*cp).sample_rate) && plan_mix(layout.order, layout.nb_channels, layout.u_mask).is_some()
 }
 
+/// Output information for the current local conversion run.
+#[derive(Clone, Copy, Debug)]
+pub struct ConversionInfo {
+    pub layout: &'static str,
+    pub target_kbps: u32,
+    pub measured_kbps: Option<u32>,
+}
+
+impl ConversionInfo {
+    pub fn describe(self) -> String {
+        match self.measured_kbps {
+            Some(kbps) => format!("E-AC3 {} · {kbps} kbps (local)", self.layout),
+            None => format!("E-AC3 {} · {} kbps (target)", self.layout, self.target_kbps),
+        }
+    }
+}
+
+/// A complete independent E-AC-3 syncframe's sample count and sample rate.
+/// Read the actual encoded header, not the input or requested bitrate.
+fn eac3_frame(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 6 || data[..2] != [0x0b, 0x77] || data[2] >> 6 != 0 {
+        return None;
+    }
+    let bytes = (usize::from(u16::from_be_bytes([data[2], data[3]]) & 0x07ff) + 1) * 2;
+    if bytes != data.len() || !(11..=16).contains(&(data[5] >> 3)) {
+        return None;
+    }
+    let fscod = data[4] >> 6;
+    if fscod == 3 {
+        let rate = *[24_000, 22_050, 16_000].get(usize::from((data[4] >> 4) & 3))?;
+        Some((1536, rate))
+    } else {
+        let rate = [48_000, 44_100, 32_000][usize::from(fscod)];
+        let blocks = [1, 2, 3, 6][usize::from((data[4] >> 4) & 3)];
+        Some((blocks * 256, rate))
+    }
+}
+
+#[derive(Default)]
+struct BitrateMeter {
+    bytes: u64,
+    samples: u64,
+}
+
+impl BitrateMeter {
+    fn add(&mut self, data: &[u8], rate: u32) -> Option<u32> {
+        let (samples, actual_rate) = eac3_frame(data)?;
+        if actual_rate != rate {
+            return None;
+        }
+        self.bytes += data.len() as u64;
+        self.samples += u64::from(samples);
+        if self.samples < u64::from(rate) {
+            return None;
+        }
+        let divisor = self.samples * 1000;
+        let kbps = (self.bytes * 8 * u64::from(rate) + divisor / 2) / divisor;
+        *self = Self::default();
+        Some(kbps as u32)
+    }
+}
+
 /// The decoder, the E-AC-3 encoder and the mix between them, for one opened track.
 pub struct Converter {
     dec: *mut AVCodecContext,
@@ -346,6 +408,8 @@ pub struct Converter {
     in_channels: i32,
     /// Packets the decoder rejected, for one log line per run of them.
     bad_packets: u32,
+    meter: BitrateMeter,
+    measured_kbps: Option<u32>,
     /// "TRUEHD 8ch -> EAC3 5.1 3072k", for the log.
     pub desc: String,
 }
@@ -354,6 +418,14 @@ pub struct Converter {
 unsafe impl Send for Converter {}
 
 impl Converter {
+    pub fn conversion_info(&self) -> ConversionInfo {
+        ConversionInfo {
+            layout: self.mix.out_name,
+            target_kbps: (eac3_bitrate(self.mix.out_channels) / 1000) as u32,
+            measured_kbps: self.measured_kbps,
+        }
+    }
+
     /// Open a converter for the stream `cp` describes, or say why not.
     pub unsafe fn open(cp: *const AVCodecParameters) -> Result<Converter, String> {
         let name = std::ffi::CStr::from_ptr((ff().avcodec_get_name)((*cp).codec_id))
@@ -385,6 +457,8 @@ impl Converter {
             rate,
             in_channels: layout.nb_channels,
             bad_packets: 0,
+            meter: BitrateMeter::default(),
+            measured_kbps: None,
             desc: String::new(),
             mix,
         };
@@ -562,7 +636,14 @@ impl Converter {
             while (ff().avcodec_receive_packet)(self.enc, self.pkt) == 0 {
                 let p = self.pkt;
                 if !(*p).data.is_null() && (*p).size > 0 {
-                    out.push((pts, std::slice::from_raw_parts((*p).data, (*p).size as usize).to_vec()));
+                    let data = std::slice::from_raw_parts((*p).data, (*p).size as usize);
+                    if let Some(kbps) = self.meter.add(data, self.rate as u32) {
+                        if self.measured_kbps.is_none() {
+                            log(&format!("ff: audio E-AC3 measured {kbps} kbps"));
+                        }
+                        self.measured_kbps = Some(kbps);
+                    }
+                    out.push((pts, data.to_vec()));
                 }
                 (ff().av_packet_unref)(p);
             }
@@ -757,6 +838,19 @@ mod tests {
         assert!(f.chans[0].is_empty(), "a gap drops the partial frame");
         fill(&mut f, 1536);
         assert_eq!(f.pop(1536).unwrap().0, 5_000_000_000);
+    }
+
+    #[test]
+    fn measures_encoded_eac3_frames() {
+        let mut frame = vec![0; 4096];
+        frame[..6].copy_from_slice(&[0x0b, 0x77, 0x07, 0xff, 0x10, 0x80]);
+        assert_eq!(eac3_frame(&frame), Some((512, 48_000)));
+        let mut meter = BitrateMeter::default();
+        for _ in 0..93 {
+            assert_eq!(meter.add(&frame, 48_000), None);
+        }
+        assert_eq!(meter.add(&frame, 48_000), Some(3072));
+        assert_eq!(meter.add(&frame[..100], 48_000), None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Direct play: a film file (Matroska or MP4) read in place over HTTP, cut into the access units LG's pipeline takes,
 //! with a seek by `av_seek_frame`. The video is H.264 or H.265 turned into Annex-B (the parameter sets in front of
 //! each keyframe), AAC gets ADTS headers, AC-3 and E-AC-3 go as they are, and audio the TV cannot decode (TrueHD,
-//! FLAC, ...) is re-encoded to AC-3 by `convert`. The framing follows Native Jelly's `rust-modules/src/ff.rs`
+//! FLAC, ...) is re-encoded to E-AC-3 by `convert`. The framing follows Native Jelly's `rust-modules/src/ff.rs`
 //! (GPL-3.0).
 use super::convert::{self, Converter};
 use super::dolby::{self, Dv7, Sei};
@@ -182,6 +182,7 @@ pub struct Queue {
     m: Mutex<QState>,
     cv: Condvar,
     cap: usize,
+    conversion: Mutex<Option<convert::ConversionInfo>>,
 }
 
 struct QState {
@@ -209,7 +210,16 @@ impl Queue {
             }),
             cv: Condvar::new(),
             cap,
+            conversion: Mutex::new(None),
         })
+    }
+
+    pub fn conversion_info(&self) -> Option<convert::ConversionInfo> {
+        *self.conversion.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_conversion(&self, info: convert::ConversionInfo) {
+        *self.conversion.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, QState> {
@@ -1238,6 +1248,7 @@ unsafe fn run(
     }
     if let Some(c) = &conv {
         log(&format!("ff: audio {}", c.desc));
+        q.set_conversion(c.conversion_info());
     }
     let sub_info = sub.map(|s| s.and_then(|s| info.subs.iter().find(|t| t.stream == s)));
     let ass_header = sub_info[0].filter(|t| t.ass).map(|t| {
@@ -1407,6 +1418,9 @@ unsafe fn run(
                             converted.clear();
                             if let Err(e) = c.push(pkt, Some(pts), &mut converted) {
                                 break Err(e);
+                            }
+                            if !converted.is_empty() {
+                                q.set_conversion(c.conversion_info());
                             }
                             for (t, bytes) in converted.drain(..) {
                                 audios += 1;
