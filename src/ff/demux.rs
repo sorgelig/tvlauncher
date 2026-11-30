@@ -1276,6 +1276,7 @@ unsafe fn run(
     let a_codec = match (lossless, a_how) {
         (Mode::Dts | Mode::TrueHd, _) => Some(Codec::Eac3),
         (Mode::DtsCore, _) => Some(Codec::Pcm),
+        (Mode::NativeDts, _) => Some(Codec::Dts),
         (_, How::Direct(c)) => Some(c),
         (_, How::Convert) => Some(Codec::Eac3),
         _ => None,
@@ -1403,6 +1404,18 @@ unsafe fn run(
                             }
                             Err(()) => break Err("A TrueHD unit cannot be packed for the receiver link.".into()),
                         },
+                        _ if lossless == Mode::NativeDts => {
+                            let Some(core) = lossless::dts_core_packet(data) else {
+                                break Err("The packet has no native DTS core.".into());
+                            };
+                            audios += 1;
+                            alive = q.push(Feed::Au(Au {
+                                video: false,
+                                key: true,
+                                pts_ns: (pts - b).max(0),
+                                data: core.into_owned(),
+                            }));
+                        }
                         _ if lossless == Mode::DtsCore => {
                             let Some(burst) = lossless::dts_core_packet(data).and_then(|c| lossless::dts_iec61937(&c))
                             else {

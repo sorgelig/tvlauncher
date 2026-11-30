@@ -1433,6 +1433,7 @@ fn info_lines(
         (Source::Server(_), _) => "as the server sends it",
         (_, lossless::Mode::TrueHd) => "unconverted to the receiver (TrueHD as MAT)",
         (_, lossless::Mode::Dts) => "unconverted to the receiver (DTS)",
+        (_, lossless::Mode::NativeDts) => "DTS core (native)",
         (_, lossless::Mode::DtsCore) => "the DTS core, unconverted to the receiver",
         (Source::File(_), _) => "as it is",
     };

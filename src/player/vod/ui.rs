@@ -32,8 +32,8 @@ pub const AUDIO_PLAY: i32 = (1 << 30) | 261;
 /// LG's channel codes take precedence over SDL's translated Page Up/Down symbols.
 fn chapter_key(sym: i32, wcode: u32) -> Option<i32> {
     match (sym, wcode) {
-        (_, 427) => Some(1),
-        (_, 428) => Some(-1),
+        (_, 402 | 410) => Some(1),
+        (_, 403 | 411) => Some(-1),
         (K_PAGEUP, _) => Some(1),
         (K_PAGEDOWN, _) => Some(-1),
         _ => None,
@@ -45,8 +45,10 @@ fn chapter_key(sym: i32, wcode: u32) -> Option<i32> {
 fn chapter_keys_follow_channel_direction() {
     assert_eq!(chapter_key(K_PAGEUP, 0), Some(1));
     assert_eq!(chapter_key(K_PAGEDOWN, 0), Some(-1));
-    assert_eq!(chapter_key(K_PAGEDOWN, 427), Some(1));
-    assert_eq!(chapter_key(K_PAGEUP, 428), Some(-1));
+    assert_eq!(chapter_key(K_PAGEDOWN, 402), Some(1));
+    assert_eq!(chapter_key(K_PAGEUP, 403), Some(-1));
+    assert_eq!(chapter_key(0, 410), Some(1));
+    assert_eq!(chapter_key(0, 411), Some(-1));
     assert_eq!(chapter_key(K_LEFT, 0), None);
 }
 
@@ -81,6 +83,7 @@ pub fn fkey() -> Option<Fk> {
             if e.key_repeat() {
                 continue;
             }
+            log(&format!("film: chapter key {sym} wcode {wcode}, direction {d}"));
             return Some(Fk::Chapter(d));
         }
         match (sym, wcode) {
@@ -289,7 +292,7 @@ pub struct Osd {
     /// The title's backdrop from the launcher's cache, read on a thread, behind the loading screen.
     backdrop: Option<std::sync::mpsc::Receiver<Option<Surf>>>,
     backdrop_tex: Option<(Tex, Instant)>,
-    total: Option<Tex>,
+    remaining: Label,
     total_s: i64,
     at: Label,
     ends: Label,
@@ -335,7 +338,7 @@ impl Osd {
                 rx
             }),
             backdrop_tex: None,
-            total: g.text(g.f_sub, &film::clock(total_s), 0),
+            remaining: Label::default(),
             total_s,
             at: Label::default(),
             ends: Label::default(),
@@ -610,8 +613,11 @@ impl Osd {
         if let Some(n) = self.chapter.1.as_ref().filter(|_| seeking.is_none()) {
             g.put(Some(n), tx + at_w + 36.0, by + 24.0, TEXT, 0.82);
         }
-        if let Some(t) = &self.total {
-            g.put(Some(t), bx + bw - t.w as f32, by + 24.0, TEXT, 1.0);
+        if self.total_s > 0 {
+            let text = format!("-{}", film::clock((self.total_s - shown).max(0)));
+            if let Some(t) = self.remaining.set(g, g.f_sub, &text) {
+                g.put(Some(t), bx + bw - t.w as f32, by + 24.0, TEXT, 1.0);
+            }
         }
         if self.total_s > 0 && seeking.is_none() {
             let left = (self.total_s - shown).max(0);
