@@ -6,6 +6,7 @@ on:
     branches: [main, feat/webos25-support, feat/audio-conversion, development]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
   # called by release-please.yml after it creates a release (tags made with GITHUB_TOKEN start no workflows)
   workflow_call:
     inputs:
@@ -114,6 +115,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tvlauncher-webos-arm
+          if-no-files-found: error
           path: |
             dist/*.tar.gz*
             dist/ffmpeg-*.tar.xz
