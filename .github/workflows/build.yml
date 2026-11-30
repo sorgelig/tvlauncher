@@ -3,7 +3,10 @@ name: Build
 # Every push and pull request builds and checks the package. A tag like v0.1.1 also publishes it as a GitHub release.
 on:
   push:
-    branches: [main, feat/webos25-support, feat/audio-conversion, development]
+    branches:
+      - main
+      - development
+      - 'feat/**'
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
