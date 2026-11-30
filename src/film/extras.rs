@@ -60,6 +60,24 @@ pub fn chapter_at(chapters: &[Chapter], ticks: i64) -> Option<usize> {
     chapters.iter().rposition(|c| c.start <= ticks)
 }
 
+/// The chapter to seek to on a dedicated next/previous press.
+pub fn chapter_step(chapters: &[Chapter], ticks: i64, dir: i32) -> Option<i64> {
+    let now = chapter_at(chapters, ticks);
+    let index = if dir < 0 {
+        let i = now?;
+        if ticks - chapters[i].start > 3 * TICKS {
+            i
+        } else {
+            i.checked_sub(1)?
+        }
+    } else if dir > 0 {
+        now.map_or(0, |i| i + 1)
+    } else {
+        return None;
+    };
+    chapters.get(index).map(|c| c.start)
+}
+
 /// The segment on screen at `ticks` that has at least a second left.
 pub fn segment_at(segments: &[Segment], ticks: i64) -> Option<&Segment> {
     segments.iter().find(|s| s.start <= ticks && ticks + TICKS < s.end)
@@ -232,6 +250,24 @@ pub fn bif_image_at(index: &[(u32, u32)], unit: u32, ms: i64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chapter_navigation_boundaries() {
+        let c: Vec<_> = [0, 60, 120]
+            .into_iter()
+            .map(|s| Chapter {
+                start: s * TICKS,
+                name: String::new(),
+            })
+            .collect();
+        assert_eq!(chapter_step(&c, 70 * TICKS, 1), Some(120 * TICKS));
+        assert_eq!(chapter_step(&c, 70 * TICKS, -1), Some(60 * TICKS));
+        assert_eq!(chapter_step(&c, 63 * TICKS, -1), Some(0));
+        assert_eq!(chapter_step(&c, 60 * TICKS, -1), Some(0));
+        assert_eq!(chapter_step(&c, 0, -1), None);
+        assert_eq!(chapter_step(&c, 120 * TICKS, 1), None);
+        assert_eq!(chapter_step(&[], 0, 1), None);
+    }
     use serde_json::json;
 
     #[test]

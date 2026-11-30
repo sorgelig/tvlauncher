@@ -1,5 +1,9 @@
 # Third-party notices
 
+CI builds provide the corresponding FFmpeg and subtitle-library archives as a separate
+`tvlauncher-library-sources` artifact alongside `tvlauncher-webos-arm` in the same
+workflow run. Tagged releases still attach both archives next to the package.
+
 ## FFmpeg (the film player)
 
 The package carries three FFmpeg 9.0.2 libraries in `lib/`: `libavutil-plx`, `libavcodec-plx` and `libavformat-plx`.
@@ -49,7 +53,7 @@ and [PLX Native](https://github.com/GLinnik21/plx-native) by GLinnik21 (both GPL
 
 - the calls into LG's media pipeline and the shape of its Load payload (already noted in `src/player.rs`);
 - `src/ff/`: the field offsets of FFmpeg's structures, the framing of H.264, H.265 and AAC for the pipeline
-  (Annex-B, ADTS) and the conversion of TrueHD, FLAC and similar audio to AC-3 (`convert.rs`, with its tests);
+  (Annex-B, ADTS) and the conversion of TrueHD, FLAC and similar audio to E-AC-3 (`convert.rs`, with its tests);
 - the Dolby Vision declaration in the Load payload (`DolbyHdrInfo`);
 - `src/ff/av1.rs`: the AV1 temporal-unit framing (Native Jelly's `ff.rs`);
 - `src/ff/lossless.rs` and `src/ff/silent-eac3.bin`: the lossless audio carrier, from Native Jelly's `es_carrier.rs` and

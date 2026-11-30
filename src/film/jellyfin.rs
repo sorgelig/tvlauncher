@@ -84,7 +84,12 @@ pub fn item_from(cfg: &Config, o: &Value) -> Option<Item> {
                 t.forced = s["IsForced"] == true;
                 t.sdh = s["IsHearingImpaired"] == true;
                 t.title = s["Title"].as_str().unwrap_or_default().into();
-                t.format = super::sub_format(s["Codec"].as_str().unwrap_or_default());
+                let codec = s["Codec"].as_str().unwrap_or_default();
+                t.format = if kind == "Audio" {
+                    super::audio_format(codec, s["Channels"].as_i64().unwrap_or_default())
+                } else {
+                    super::sub_format(codec)
+                };
                 Some(t)
             })
             .collect()

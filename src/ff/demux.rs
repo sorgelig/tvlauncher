@@ -1,7 +1,7 @@
 //! Direct play: a film file (Matroska or MP4) read in place over HTTP, cut into the access units LG's pipeline takes,
 //! with a seek by `av_seek_frame`. The video is H.264 or H.265 turned into Annex-B (the parameter sets in front of
 //! each keyframe), AAC gets ADTS headers, AC-3 and E-AC-3 go as they are, and audio the TV cannot decode (TrueHD,
-//! FLAC, ...) is re-encoded to AC-3 by `convert`. The framing follows Native Jelly's `rust-modules/src/ff.rs`
+//! FLAC, ...) is re-encoded to E-AC-3 by `convert`. The framing follows Native Jelly's `rust-modules/src/ff.rs`
 //! (GPL-3.0).
 use super::convert::{self, Converter};
 use super::dolby::{self, Dv7, Sei};
@@ -44,7 +44,7 @@ pub struct Video {
 pub enum How {
     /// Sent as it is.
     Direct(Codec),
-    /// Decoded here and re-encoded to AC-3.
+    /// Decoded here and re-encoded to E-AC-3.
     Convert,
     /// The TV has no decoder for it.
     No,
@@ -54,6 +54,7 @@ pub enum How {
 pub struct ATrack {
     pub stream: i32,
     pub name: String,
+    pub format: String,
     pub how: How,
     pub kind: Kind,
     pub lang: String,
@@ -182,6 +183,7 @@ pub struct Queue {
     m: Mutex<QState>,
     cv: Condvar,
     cap: usize,
+    conversion: Mutex<Option<convert::ConversionInfo>>,
 }
 
 struct QState {
@@ -209,7 +211,16 @@ impl Queue {
             }),
             cv: Condvar::new(),
             cap,
+            conversion: Mutex::new(None),
         })
+    }
+
+    pub fn conversion_info(&self) -> Option<convert::ConversionInfo> {
+        *self.conversion.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_conversion(&self, info: convert::ConversionInfo) {
+        *self.conversion.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, QState> {
@@ -579,6 +590,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
                 info.audio.push(ATrack {
                     stream: i as i32,
                     name: track_name(f, s, &name, Some(ch), n_a),
+                    format: crate::film::audio_format(&name, i64::from(ch)),
                     how,
                     kind,
                     lang: stream_tag(f, s, c"language").unwrap_or_default(),
@@ -1238,6 +1250,7 @@ unsafe fn run(
     }
     if let Some(c) = &conv {
         log(&format!("ff: audio {}", c.desc));
+        q.set_conversion(c.conversion_info());
     }
     let sub_info = sub.map(|s| s.and_then(|s| info.subs.iter().find(|t| t.stream == s)));
     let ass_header = sub_info[0].filter(|t| t.ass).map(|t| {
@@ -1263,8 +1276,10 @@ unsafe fn run(
     let a_codec = match (lossless, a_how) {
         (Mode::Dts | Mode::TrueHd, _) => Some(Codec::Eac3),
         (Mode::DtsCore, _) => Some(Codec::Pcm),
+        (Mode::NativeDts, _) => Some(Codec::Dts),
         (_, How::Direct(c)) => Some(c),
-        _ => Some(Codec::Ac3),
+        (_, How::Convert) => Some(Codec::Eac3),
+        _ => None,
     };
     let dv = match dv7 {
         Dv7::Convert => Some(Dv {
@@ -1389,6 +1404,18 @@ unsafe fn run(
                             }
                             Err(()) => break Err("A TrueHD unit cannot be packed for the receiver link.".into()),
                         },
+                        _ if lossless == Mode::NativeDts => {
+                            let Some(core) = lossless::dts_core_packet(data) else {
+                                break Err("The packet has no native DTS core.".into());
+                            };
+                            audios += 1;
+                            alive = q.push(Feed::Au(Au {
+                                video: false,
+                                key: true,
+                                pts_ns: (pts - b).max(0),
+                                data: core.into_owned(),
+                            }));
+                        }
                         _ if lossless == Mode::DtsCore => {
                             let Some(burst) = lossless::dts_core_packet(data).and_then(|c| lossless::dts_iec61937(&c))
                             else {
@@ -1406,6 +1433,9 @@ unsafe fn run(
                             converted.clear();
                             if let Err(e) = c.push(pkt, Some(pts), &mut converted) {
                                 break Err(e);
+                            }
+                            if !converted.is_empty() {
+                                q.set_conversion(c.conversion_info());
                             }
                             for (t, bytes) in converted.drain(..) {
                                 audios += 1;

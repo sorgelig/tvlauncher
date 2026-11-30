@@ -305,6 +305,7 @@ impl Player {
                     t.audio.push(AudioRow {
                         index: i64::from(a.stream),
                         name: format!("{}{note}", a.name),
+                        format: a.format.clone(),
                         lang: a.lang.clone(),
                     });
                 }
@@ -327,6 +328,7 @@ impl Player {
                     .map(|a| AudioRow {
                         index: a.index,
                         name: a.name.clone(),
+                        format: a.format.clone(),
                         lang: a.lang.clone(),
                     })
                     .collect(),
@@ -753,6 +755,18 @@ impl Player {
                     film::report(it, Note::Progress, pos, paused, direct, false);
                     osd.show();
                 }
+            } else if let Some(Fk::Chapter(d)) = key {
+                let cur = seek.map_or(pos, |s| s.0 * TICKS);
+                if let Some(to) = extras::chapter_step(&it.chapters, cur, d) {
+                    // The seek preview uses whole seconds; round up so a fractional chapter start
+                    // is not mistaken for the previous chapter on another key press.
+                    seek = Some(((to + TICKS - 1) / TICKS, Instant::now()));
+                    scrub = None;
+                    level = 0;
+                    menu = None;
+                    osd.focus = None;
+                    osd.show();
+                }
             } else if let Some(m) = menu.as_mut() {
                 let opt = match m.picked() {
                     Some(Pick::Opt(o)) => Some(*o),
@@ -892,7 +906,15 @@ impl Player {
                     info_at = Instant::now();
                     let ahead = (last[1] - clock.now().as_nanos() as i64) as f64 / 1e9;
                     let sel = menu.as_ref().and_then(|m| m.sel);
-                    let lines = info_lines(src, &tracks, choice, video, profile, lossless_mode, ahead);
+                    let lines = info_lines(
+                        src,
+                        &tracks,
+                        choice,
+                        video,
+                        profile,
+                        (lossless_mode, run.q.conversion_info()),
+                        ahead,
+                    );
                     menu = Some(Menu::info(g, page_name, lines, sel));
                 }
             } else if osd.focus.is_some() {
@@ -913,7 +935,15 @@ impl Player {
                             Some(Btn::Info) => Some(Menu::info(
                                 g,
                                 page_name,
-                                info_lines(src, &tracks, choice, video, profile, lossless_mode, ahead),
+                                info_lines(
+                                    src,
+                                    &tracks,
+                                    choice,
+                                    video,
+                                    profile,
+                                    (lossless_mode, run.q.conversion_info()),
+                                    ahead,
+                                ),
                                 None,
                             )),
                             None => None,
@@ -940,20 +970,6 @@ impl Player {
                 match key {
                     Some(Fk::Up) => osd.show(),
                     Some(Fk::Down) if seek.is_none() => osd.focus_buttons(),
-                    Some(Fk::Chapter(d)) if !it.chapters.is_empty() => {
-                        let cur = seek.map_or(pos, |s| s.0 * TICKS);
-                        let now = extras::chapter_at(&it.chapters, cur);
-                        // Back goes to the start of this chapter, unless it began just now.
-                        let to = match (d, now) {
-                            (d, Some(i)) if d < 0 && cur - it.chapters[i].start > 4 * TICKS => Some(i),
-                            (d, Some(i)) if d < 0 => i.checked_sub(1),
-                            (_, i) => Some(i.map_or(0, |i| i + 1)).filter(|i| *i < it.chapters.len()),
-                        };
-                        if let Some(c) = to.map(|i| &it.chapters[i]) {
-                            seek = Some((c.start / TICKS, Instant::now()));
-                            osd.show();
-                        }
-                    }
                     Some(Fk::Toggle) if seek.is_some() => {
                         let to = scrub.as_ref().map_or(seek.map_or(0, |s| s.0), |s| s.at as i64);
                         log(&format!("film: seek from {} s to {to} s (OK)", pos / TICKS));
@@ -1390,7 +1406,7 @@ fn info_lines(
     choice: &Choice,
     video: crate::ts::Codec,
     dv_profile: Option<u8>,
-    mode: lossless::Mode,
+    audio_route: (lossless::Mode, Option<crate::ff::convert::ConversionInfo>),
     ahead_s: f64,
 ) -> Vec<(String, String)> {
     let size = SIZE.load(Ordering::SeqCst);
@@ -1406,21 +1422,20 @@ fn info_lines(
         crate::ts::Codec::Vp9 => "VP9",
         _ => "H.264",
     };
-    let audio_name = tracks
+    let audio_format = tracks
         .audio
         .iter()
         .find(|a| Some(a.index) == choice.audio)
         .or(tracks.audio.first())
-        .map_or("None".to_string(), |a| a.name.clone());
+        .map_or("None".to_string(), |a| a.format.clone());
+    let (mode, conversion) = audio_route;
     let route = match (src, mode) {
         (Source::Server(_), _) => "as the server sends it",
         (_, lossless::Mode::TrueHd) => "unconverted to the receiver (TrueHD as MAT)",
         (_, lossless::Mode::Dts) => "unconverted to the receiver (DTS)",
+        (_, lossless::Mode::NativeDts) => "DTS core (native)",
         (_, lossless::Mode::DtsCore) => "the DTS core, unconverted to the receiver",
-        (Source::File(d), _) => match d.info.audio.iter().find(|a| Some(i64::from(a.stream)) == choice.audio) {
-            Some(a) if a.how == crate::ff::demux::How::Convert => "converted to Dolby Digital on the TV",
-            _ => "as it is",
-        },
+        (Source::File(_), _) => "as it is",
     };
     let sub = choice
         .sub
@@ -1443,8 +1458,8 @@ fn info_lines(
             "Picture".into(),
             format!("{codec}   ·   {}x{}{range}", size >> 16, size & 0xffff),
         ),
-        ("Sound".into(), audio_name),
-        ("Sent".into(), route.into()),
+        ("Sound".into(), audio_format),
+        ("Sent".into(), conversion.map_or_else(|| route.into(), |c| c.describe())),
         ("Subtitles".into(), format!("{sub}{timing}")),
         ("Buffered".into(), format!("{:.1} s ahead", ahead_s.max(0.0))),
     ]);

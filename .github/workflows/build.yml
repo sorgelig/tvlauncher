@@ -3,9 +3,13 @@ name: Build
 # Every push and pull request builds and checks the package. A tag like v0.1.1 also publishes it as a GitHub release.
 on:
   push:
-    branches: [main, feat/webos25-support, feat/audio-conversion, development]
+    branches:
+      - main
+      - development
+      - 'feat/**'
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
   # called by release-please.yml after it creates a release (tags made with GITHUB_TOKEN start no workflows)
   workflow_call:
     inputs:
@@ -114,8 +118,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tvlauncher-webos-arm
+          if-no-files-found: error
           path: |
             dist/*.tar.gz*
+
+      # Keep corresponding library sources available without bloating the installable download.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tvlauncher-library-sources
+          if-no-files-found: error
+          path: |
             dist/ffmpeg-*.tar.xz
             dist/libass-sources.tar.xz
 

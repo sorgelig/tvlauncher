@@ -1,13 +1,13 @@
 //! Audio the television cannot decode — TrueHD, FLAC, ALAC, Vorbis, LPCM — decoded here with the
-//! bundled libavcodec and re-encoded to AC-3, which every webOS decoder plays. A track in one of
+//! bundled libavcodec and re-encoded to E-AC-3 in this experimental ARC build. A track in one of
 //! those formats (`devcaps::CONVERTED_AUDIO_CODECS`) then direct-plays: the server sends the file's
 //! own bytes and converts nothing. The idea is SchulzCode/WebOS-Jellyfin-Native's (0BSD).
 //!
-//! **Output.** Mono, stereo or 5.1 AC-3 at the source's own rate (AC-3 takes 48, 44.1 and 32 kHz
-//! only; any other rate is refused): 640 kb/s for 5.1, 256 kb/s for stereo, 192 kb/s for mono. 7.1
-//! folds into 5.1 (each back channel joins its side channel at -3 dB). Measured on the webOS
-//! 6.5.3 set, 2026-11-17: TrueHD 7.1 -> AC-3 5.1 costs ~14 % of one Cortex-A55 core, FLAC 5.1
-//! ~4 %, at 10x and 32x real time.
+//! **Output.** Mono, stereo or 5.1 E-AC-3 at the source's own rate (48, 44.1 or 32 kHz):
+//! 3072 kb/s for 5.1, 1536 kb/s for stereo, 768 kb/s for mono. 7.1 folds into 5.1
+//! (each back channel joins its side channel at -3 dB). At high bitrates the encoder may
+//! use fewer than six blocks per frame; the FIFO uses the encoder's actual frame size.
+//! CPU load and LG receiver compatibility need measurement on the C4.
 //!
 //! **Refusal is a route decision, not a silence.** A track this module cannot open (an unsupported
 //! rate or channel layout, no decoder) is refused before the first audio access unit, through the
@@ -15,7 +15,7 @@
 //! recovery converts that audio on the server instead (`route::open_recovery`).
 //!
 //! **Timing.** Output time is counted in samples from an anchor: the first decoded audio after an
-//! open or a seek takes its packet's timestamp, and every AC-3 frame after it is
+//! open or a seek takes its packet's timestamp, and every E-AC-3 frame after it is
 //! `anchor + samples emitted / rate`. A packet that lands more than [`REANCHOR_NS`] away from that
 //! count (a gap or overlap in the source) re-anchors on it and drops the partial frame in hand.
 //!
@@ -27,7 +27,7 @@ fn ff() -> &'static Fns {
     lib().expect("FFmpeg loaded before a track is opened")
 }
 
-/// The source rates AC-3 can carry.
+/// The source rates E-AC-3 can carry.
 const AC3_RATES: [i32; 3] = [48_000, 44_100, 32_000];
 
 /// How far a packet's timestamp may stray from the sample count before the count is re-anchored.
@@ -45,7 +45,7 @@ const FRC: u64 = 1 << 7;
 const BC: u64 = 1 << 8;
 const SL: u64 = 1 << 9;
 const SR: u64 = 1 << 10;
-/// `AV_CH_LAYOUT_5POINT1` (side surrounds): the AC-3 output's 5.1, in native order FL FR FC LFE SL SR.
+/// `AV_CH_LAYOUT_5POINT1` (side surrounds): the E-AC-3 output's 5.1, in native order FL FR FC LFE SL SR.
 const OUT_5_1: u64 = FL | FR | FC | LFE | SL | SR;
 
 /// `AVChannelOrder`: `AV_CHANNEL_ORDER_UNSPEC` and `AV_CHANNEL_ORDER_NATIVE`.
@@ -68,7 +68,7 @@ mod fmt {
     pub const S64P: i32 = 11;
 }
 
-/// How each source channel reaches the AC-3 output.
+/// How each source channel reaches the E-AC-3 output.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mix {
     /// Output channels: 1, 2 or 6.
@@ -93,7 +93,7 @@ fn default_mask(channels: i32) -> Option<u64> {
 }
 
 /// The mix for a source layout: `order`/`channels`/`mask` as `AVChannelLayout` carries them.
-/// `None` for a layout the AC-3 output cannot represent without losing a channel (heights, wides,
+/// `None` for a layout the E-AC-3 output cannot represent without losing a channel (heights, wides,
 /// custom maps), and for more than 7.1.
 pub fn plan_mix(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     let mask = match order {
@@ -251,7 +251,7 @@ pub fn mix_into(
     true
 }
 
-/// Mixed samples waiting for a whole AC-3 frame, and the clock that stamps each frame.
+/// Mixed samples waiting for a whole E-AC-3 frame, and the clock that stamps each frame.
 #[derive(Debug)]
 pub struct Fifo {
     pub chans: Vec<Vec<f32>>,
@@ -317,22 +317,84 @@ impl Fifo {
     }
 }
 
-/// The AC-3 bit rate for an output width.
-pub fn ac3_bitrate(channels: usize) -> i64 {
+/// The E-AC-3 bit rate for an output width.
+pub fn eac3_bitrate(channels: usize) -> i64 {
     match channels {
-        1 => 192_000,
-        2 => 256_000,
-        _ => 640_000,
+        1 => 768_000,
+        2 => 1_536_000,
+        _ => 3_072_000,
     }
 }
 
-/// Whether `Converter::open` will take this track: a rate and a channel layout the AC-3 encoder can carry.
+/// Whether `Converter::open` will take this track: a rate and a channel layout the E-AC-3 encoder can carry.
 pub unsafe fn can_convert(cp: *const AVCodecParameters) -> bool {
     let layout = &(*cp).ch_layout;
     AC3_RATES.contains(&(*cp).sample_rate) && plan_mix(layout.order, layout.nb_channels, layout.u_mask).is_some()
 }
 
-/// The decoder, the AC-3 encoder and the mix between them, for one opened track.
+/// Output information for the current local conversion run.
+#[derive(Clone, Copy, Debug)]
+pub struct ConversionInfo {
+    pub layout: &'static str,
+    pub target_kbps: u32,
+    pub measured_kbps: Option<u32>,
+}
+
+impl ConversionInfo {
+    pub fn describe(self) -> String {
+        match self.measured_kbps {
+            Some(kbps) => format!("E-AC3 {} · {kbps} kbps", self.layout),
+            None => format!("E-AC3 {} · {} kbps (target)", self.layout, self.target_kbps),
+        }
+    }
+}
+
+/// A complete independent E-AC-3 syncframe's sample count and sample rate.
+/// Read the actual encoded header, not the input or requested bitrate.
+fn eac3_frame(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 6 || data[..2] != [0x0b, 0x77] || data[2] >> 6 != 0 {
+        return None;
+    }
+    let bytes = (usize::from(u16::from_be_bytes([data[2], data[3]]) & 0x07ff) + 1) * 2;
+    if bytes != data.len() || !(11..=16).contains(&(data[5] >> 3)) {
+        return None;
+    }
+    let fscod = data[4] >> 6;
+    if fscod == 3 {
+        let rate = *[24_000, 22_050, 16_000].get(usize::from((data[4] >> 4) & 3))?;
+        Some((1536, rate))
+    } else {
+        let rate = [48_000, 44_100, 32_000][usize::from(fscod)];
+        let blocks = [1, 2, 3, 6][usize::from((data[4] >> 4) & 3)];
+        Some((blocks * 256, rate))
+    }
+}
+
+#[derive(Default)]
+struct BitrateMeter {
+    bytes: u64,
+    samples: u64,
+}
+
+impl BitrateMeter {
+    fn add(&mut self, data: &[u8], rate: u32) -> Option<u32> {
+        let (samples, actual_rate) = eac3_frame(data)?;
+        if actual_rate != rate {
+            return None;
+        }
+        self.bytes += data.len() as u64;
+        self.samples += u64::from(samples);
+        if self.samples < u64::from(rate) {
+            return None;
+        }
+        let divisor = self.samples * 1000;
+        let kbps = (self.bytes * 8 * u64::from(rate) + divisor / 2) / divisor;
+        *self = Self::default();
+        Some(kbps as u32)
+    }
+}
+
+/// The decoder, the E-AC-3 encoder and the mix between them, for one opened track.
 pub struct Converter {
     dec: *mut AVCodecContext,
     enc: *mut AVCodecContext,
@@ -346,7 +408,9 @@ pub struct Converter {
     in_channels: i32,
     /// Packets the decoder rejected, for one log line per run of them.
     bad_packets: u32,
-    /// "TRUEHD 8ch -> AC3 5.1 640k", for the log.
+    meter: BitrateMeter,
+    measured_kbps: Option<u32>,
+    /// "TRUEHD 8ch -> EAC3 5.1 3072k", for the log.
     pub desc: String,
 }
 
@@ -354,6 +418,14 @@ pub struct Converter {
 unsafe impl Send for Converter {}
 
 impl Converter {
+    pub fn conversion_info(&self) -> ConversionInfo {
+        ConversionInfo {
+            layout: self.mix.out_name,
+            target_kbps: (eac3_bitrate(self.mix.out_channels) / 1000) as u32,
+            measured_kbps: self.measured_kbps,
+        }
+    }
+
     /// Open a converter for the stream `cp` describes, or say why not.
     pub unsafe fn open(cp: *const AVCodecParameters) -> Result<Converter, String> {
         let name = std::ffi::CStr::from_ptr((ff().avcodec_get_name)((*cp).codec_id))
@@ -361,12 +433,12 @@ impl Converter {
             .into_owned();
         let rate = (*cp).sample_rate;
         if !AC3_RATES.contains(&rate) {
-            return Err(format!("{name} at {rate} Hz: AC-3 carries 48, 44.1 and 32 kHz only"));
+            return Err(format!("{name} at {rate} Hz: E-AC-3 carries 48, 44.1 and 32 kHz only"));
         }
         let layout = &(*cp).ch_layout;
         let Some(mix) = plan_mix(layout.order, layout.nb_channels, layout.u_mask) else {
             return Err(format!(
-                "{name} layout order={} channels={} mask={:#x} has no AC-3 mix",
+                "{name} layout order={} channels={} mask={:#x} has no E-AC-3 mix",
                 layout.order, layout.nb_channels, layout.u_mask
             ));
         };
@@ -385,6 +457,8 @@ impl Converter {
             rate,
             in_channels: layout.nb_channels,
             bad_packets: 0,
+            meter: BitrateMeter::default(),
+            measured_kbps: None,
             desc: String::new(),
             mix,
         };
@@ -396,15 +470,15 @@ impl Converter {
         {
             return Err(format!("{name} decoder would not open"));
         }
-        let ac3 = (ff().avcodec_find_encoder_by_name)(c"ac3".as_ptr());
-        if ac3.is_null() {
-            return Err("no AC-3 encoder in this build".into());
+        let eac3 = (ff().avcodec_find_encoder_by_name)(c"eac3".as_ptr());
+        if eac3.is_null() {
+            return Err("no E-AC-3 encoder in this build".into());
         }
-        c.enc = (ff().avcodec_alloc_context3)(ac3);
+        c.enc = (ff().avcodec_alloc_context3)(eac3);
         if c.enc.is_null() {
             return Err("allocation failed".into());
         }
-        let bitrate = ac3_bitrate(c.mix.out_channels);
+        let bitrate = eac3_bitrate(c.mix.out_channels);
         // Format, rate and layout go in through a library-allocated AVCodecParameters (its fields
         // are modelled and asserted; AVCodecContext's are not, and FFmpeg 9 has no `sample_fmt`
         // option): read the fresh context out, set the three, copy it back. The bit rate is an
@@ -426,16 +500,16 @@ impl Converter {
         };
         (ff().avcodec_parameters_free)(&mut { par });
         if !copied {
-            return Err("AC-3 encoder parameters would not copy".into());
+            return Err("E-AC-3 encoder parameters would not copy".into());
         }
         let b = std::ffi::CString::new(bitrate.to_string()).unwrap();
         let r = (ff().av_opt_set)(c.enc as *mut c_void, c"b".as_ptr(), b.as_ptr(), 0);
         if r < 0 {
-            return Err(format!("AC-3 encoder refused b={bitrate} ({r})"));
+            return Err(format!("E-AC-3 encoder refused b={bitrate} ({r})"));
         }
-        let r = (ff().avcodec_open2)(c.enc, ac3, std::ptr::null_mut());
+        let r = (ff().avcodec_open2)(c.enc, eac3, std::ptr::null_mut());
         if r < 0 {
-            return Err(format!("AC-3 encoder would not open ({r})"));
+            return Err(format!("E-AC-3 encoder would not open ({r})"));
         }
         // Read the encoder's settings back through the library's own copy (sizes are its
         // problem): the rate, width, format and frame size it actually opened with.
@@ -451,7 +525,7 @@ impl Converter {
         let frame_size = (*par).frame_size;
         (ff().avcodec_parameters_free)(&mut { par });
         if !ok {
-            return Err("AC-3 encoder self-check failed".into());
+            return Err("E-AC-3 encoder self-check failed".into());
         }
         c.frame_size = frame_size as usize;
         let f = c.enc_frame;
@@ -465,10 +539,10 @@ impl Converter {
             opaque: std::ptr::null_mut(),
         };
         if (ff().av_frame_get_buffer)(f, 0) < 0 {
-            return Err("AC-3 frame buffer allocation failed".into());
+            return Err("E-AC-3 frame buffer allocation failed".into());
         }
         c.desc = format!(
-            "{} {}ch -> AC3 {} {}k",
+            "{} {}ch -> EAC3 {} {}k",
             name.to_uppercase(),
             c.in_channels,
             c.mix.out_name,
@@ -477,7 +551,7 @@ impl Converter {
         Ok(c)
     }
 
-    /// Decode one demuxed packet and append the finished AC-3 frames to `out` as (content time ns,
+    /// Decode one demuxed packet and append the finished E-AC-3 frames to `out` as (content time ns,
     /// bytes). `pts_ns` is the packet's own timestamp. An undecodable packet is skipped; `Err` is
     /// a stream that changed shape mid-play, which the caller treats as unfeedable.
     pub unsafe fn push(
@@ -546,7 +620,7 @@ impl Converter {
         while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
             let f = self.enc_frame;
             if (ff().av_frame_make_writable)(f) < 0 {
-                return Err("AC-3 frame not writable".into());
+                return Err("E-AC-3 frame not writable".into());
             }
             for (c, plane) in planes.iter().enumerate() {
                 std::ptr::copy_nonoverlapping(plane.as_ptr(), frame_plane(f, c) as *mut f32, self.frame_size);
@@ -557,12 +631,19 @@ impl Converter {
                 (i128::from(pts) * i128::from(self.rate) / 1_000_000_000) as i64,
             );
             if (ff().avcodec_send_frame)(self.enc, f) < 0 {
-                return Err("AC-3 encoder refused a frame".into());
+                return Err("E-AC-3 encoder refused a frame".into());
             }
             while (ff().avcodec_receive_packet)(self.enc, self.pkt) == 0 {
                 let p = self.pkt;
                 if !(*p).data.is_null() && (*p).size > 0 {
-                    out.push((pts, std::slice::from_raw_parts((*p).data, (*p).size as usize).to_vec()));
+                    let data = std::slice::from_raw_parts((*p).data, (*p).size as usize);
+                    if let Some(kbps) = self.meter.add(data, self.rate as u32) {
+                        if self.measured_kbps.is_none() {
+                            log(&format!("ff: audio E-AC3 measured {kbps} kbps"));
+                        }
+                        self.measured_kbps = Some(kbps);
+                    }
+                    out.push((pts, data.to_vec()));
                 }
                 (ff().av_packet_unref)(p);
             }
@@ -760,10 +841,23 @@ mod tests {
     }
 
     #[test]
+    fn measures_encoded_eac3_frames() {
+        let mut frame = vec![0; 4096];
+        frame[..6].copy_from_slice(&[0x0b, 0x77, 0x07, 0xff, 0x10, 0x80]);
+        assert_eq!(eac3_frame(&frame), Some((512, 48_000)));
+        let mut meter = BitrateMeter::default();
+        for _ in 0..93 {
+            assert_eq!(meter.add(&frame, 48_000), None);
+        }
+        assert_eq!(meter.add(&frame, 48_000), Some(3072));
+        assert_eq!(meter.add(&frame[..100], 48_000), None);
+    }
+
+    #[test]
     fn bitrates_follow_the_output_width() {
         assert_eq!(
-            (ac3_bitrate(1), ac3_bitrate(2), ac3_bitrate(6)),
-            (192_000, 256_000, 640_000)
+            (eac3_bitrate(1), eac3_bitrate(2), eac3_bitrate(6)),
+            (768_000, 1_536_000, 3_072_000)
         );
     }
 }
