@@ -1888,7 +1888,7 @@ pub fn shot(g: &Gfx, what: &str, surface: Option<&Surf>) {
                 &choice,
                 crate::ts::Codec::H265,
                 None,
-                crate::ff::lossless::Mode::Off,
+                (crate::ff::lossless::Mode::Off, None),
                 1.5,
             );
             Some(Menu::info(g, "Go to series", lines, None))
