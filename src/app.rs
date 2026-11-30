@@ -3569,7 +3569,7 @@ impl App {
                         self.tab = landing;
                         return true;
                     }
-                    return self.luna.root.is_empty();
+                    return self.luna.root.is_empty() && !crate::lifecycle::standalone();
                 }
                 if self.top() {
                     self.top_key(dx, dy, ok);

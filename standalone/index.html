@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>tvlauncher</title>
+<body style="margin:0;background:#15263b;color:white;font:36px sans-serif;display:flex;align-items:center;justify-content:center;height:100vh">
+<div id="status">Switching launcher…</div>
+<script>
+var busy = false, bridge;
+function status(t) { document.getElementById('status').textContent = t; }
+function launch() {
+    if (busy) return;
+    busy = true;
+    status('Switching launcher…');
+    try {
+        var dir = decodeURIComponent(location.pathname).replace(/\/[^\/]*$/, '');
+        if (!/^\//.test(dir) || !/\/org\.sorgelig\.tvlauncher$/.test(dir)) {
+            dir = '/media/developer/apps/usr/palm/applications/org.sorgelig.tvlauncher';
+        }
+        var script = "'" + (dir + '/launch.sh').replace(/'/g, "'\\''") + "'";
+        bridge = new PalmServiceBridge();
+        bridge.onservicecallback = function (msg) {
+            var r;
+            try { r = JSON.parse(msg); } catch (e) { r = {}; }
+            if (r.returnValue) {
+                status('Done');
+                setTimeout(function () { busy = false; window.close(); }, 100);
+            } else {
+                busy = false;
+                status('Switch failed: ' + (r.stderrString || r.errorText || msg));
+            }
+        };
+        // Use the existing root-enabled Homebrew service with a fixed local script.
+        bridge.call('luna://org.webosbrew.hbchannel.service/exec', JSON.stringify({command: '/bin/sh ' + script}));
+    } catch (e) { busy = false; status('Homebrew service unavailable: ' + e); }
+}
+document.addEventListener('webOSRelaunch', launch);
+launch();
+</script>

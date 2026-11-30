@@ -6,6 +6,17 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
+/// The shortcut starts this mode without owning LG Home.
+pub fn standalone() -> bool {
+    std::env::var_os("TVLAUNCHER_STANDALONE").is_some()
+}
+
+pub const STANDALONE_STOP: &str = "/tmp/tvlauncher-standalone-stop";
+
+pub fn standalone_stop_requested() -> bool {
+    standalone() && std::path::Path::new(STANDALONE_STOP).exists()
+}
+
 const CRASH_FILE: &CStr = c"/tmp/tvlauncher-crashes";
 
 pub static RELAUNCH: AtomicBool = AtomicBool::new(false);
@@ -64,7 +75,7 @@ pub fn note_failed_start() {
 ///
 /// False when it was registered already.
 pub fn register(wake: u32) -> bool {
-    if REGISTERED.swap(true, Ordering::SeqCst) {
+    if standalone() || REGISTERED.swap(true, Ordering::SeqCst) {
         return false;
     }
     std::thread::spawn(move || {

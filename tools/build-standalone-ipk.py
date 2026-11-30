@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Build the small webOS icon IPK without the SDK or third-party Python modules."""
+import io
+import json
+import pathlib
+import struct
+import sys
+import tarfile
+import zlib
+
+root = pathlib.Path(__file__).resolve().parent.parent / "standalone"
+info = json.loads((root / "appinfo.json").read_text())
+app_id = info["id"]
+
+
+def icon(n):
+    # Dark blue tile, cyan screen and white play symbol, no external assets.
+    def rgb(x, y):
+        x, y = x / n, y / n
+        if 0.13 <= x <= 0.87 and 0.20 <= y <= 0.71:
+            if x < 0.17 or x > 0.83 or y < 0.24 or y > 0.67:
+                return (81, 208, 231)
+            if 0.39 <= x <= 0.64 and abs(y - 0.455) <= (0.64 - x) * 0.65:
+                return (240, 249, 255)
+        if 0.38 <= x <= 0.62 and 0.76 <= y <= 0.80:
+            return (81, 208, 231)
+        return (21, 38, 59)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    pixels = b"".join(b"\0" + bytes(c for x in range(n) for c in rgb(x, y)) for y in range(n))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0)) + chunk(
+        b"IDAT", zlib.compress(pixels, 9)
+    ) + chunk(b"IEND", b"")
+
+
+def archive(entries):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
+        for path, data, mode in entries:
+            entry = tarfile.TarInfo(path)
+            entry.size = len(data)
+            entry.mode = mode
+            tf.addfile(entry, io.BytesIO(data))
+    return stream.getvalue()
+
+
+prefix = "./usr/palm/applications/" + app_id + "/"
+entries = [(prefix + name, (root / name).read_bytes(), 0o755 if name.endswith(".sh") else 0o644)
+           for name in ("appinfo.json", "index.html", "launch.sh")]
+entries += [(prefix + "icon80.png", icon(80), 0o644), (prefix + "icon130.png", icon(130), 0o644)]
+control = (
+    f"Package: {app_id}\nVersion: {info['version']}\nSection: misc\nPriority: optional\n"
+    "Architecture: all\nMaintainer: tvlauncher\nDescription: Native tvlauncher switch\n"
+    f"Webos-Package-Format-Version: 2\nWebos-Packager-Info: {json.dumps({'app': app_id})}\n"
+).encode()
+members = [
+    ("debian-binary", b"2.0\n"),
+    ("control.tar.gz", archive([("./control", control, 0o644)])),
+    ("data.tar.gz", archive(entries)),
+]
+out = pathlib.Path(sys.argv[1])
+out.parent.mkdir(parents=True, exist_ok=True)
+with out.open("wb") as fp:
+    fp.write(b"!<arch>\n")
+    for name, content in members:
+        header = f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(content):<10}\x60\n".encode()
+        assert len(header) == 60
+        fp.write(header)
+        fp.write(content)
+        if len(content) % 2:
+            fp.write(b"\n")
+print(out)

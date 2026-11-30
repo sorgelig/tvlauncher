@@ -34,6 +34,8 @@ You need a **rooted LG TV with the Homebrew Channel** and **root SSH access with
 
 **To go back:** run `ssh root@<tv-ip> sh /media/developer/tvlauncher/takeover.sh off`, or reboot if **Start as Home** is off. Three crashes in a minute also restore the previous Home; a hang needs a manual rollback or reboot.
 
+**Optional app icon:** install the separate `org.sorgelig.tvlauncher_0.1.0_all.ipk` with webOS Dev Manager on a rooted TV with Homebrew Channel. The icon toggles the existing native launcher without changing its startup preference. See [standalone mode](docs/standalone.md).
+
 **To keep it after reboot:** enable **Settings → This TV → Startup → Start as Home**. Turn that off before rolling back permanently, or run `ssh root@<tv-ip> sh /media/developer/tvlauncher/takeover.sh boot off` before `takeover.sh off`. To update, run the installer from the new release.
 
 ## Screenshots

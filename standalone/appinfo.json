@@ -1,0 +1,14 @@
+{
+  "id": "org.sorgelig.tvlauncher",
+  "version": "0.1.0",
+  "vendor": "sorgelig",
+  "type": "web",
+  "main": "index.html",
+  "title": "tvlauncher",
+  "icon": "icon80.png",
+  "largeIcon": "icon130.png",
+  "iconColor": "#15263b",
+  "bgColor": "#15263b",
+  "handlesRelaunch": true,
+  "appDescription": "Switch between tvlauncher and LG Home"
+}

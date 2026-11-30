@@ -51,6 +51,8 @@ jobs:
           shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover-legacy.sh boot.sh debloat.sh install.sh hbr/hbr.sh
           sh -n takeover.sh
           sh -n tools/webosbrew-early.sh
+          sh -n standalone/launch.sh
+          python3 tools/build-standalone-ipk.py /tmp/tvlauncher-icon-test.ipk
           sh tools/debloat-test.sh
           sh tools/early-test.sh
 
@@ -121,6 +123,7 @@ jobs:
           if-no-files-found: error
           path: |
             dist/*.tar.gz*
+            dist/*.ipk
 
       # Keep corresponding library sources available without bloating the installable download.
       - uses: actions/upload-artifact@v4
@@ -139,7 +142,7 @@ jobs:
           pre=--prerelease
           case "$TAG" in v[1-9]*) [ "${TAG#*-}" = "$TAG" ] && pre="" ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz --clobber
+            gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz dist/*.ipk --clobber
           else
-            gh release create "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz $pre --generate-notes --title "$TAG"
+            gh release create "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz dist/*.ipk $pre --generate-notes --title "$TAG"
           fi

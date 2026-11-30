@@ -860,7 +860,9 @@ pub fn run_child(win: *mut Opaque, wake: u32, args: &[&str], profile_root: &str,
     let mine = crate::lifecycle::register(wake);
     let mut asked: Option<Instant> = None;
     let status = loop {
-        if asked.is_none() && crate::lifecycle::RELAUNCH.load(Ordering::SeqCst) {
+        if asked.is_none()
+            && (crate::lifecycle::RELAUNCH.load(Ordering::SeqCst) || crate::lifecycle::standalone_stop_requested())
+        {
             log("player: Home key, stopping the player");
             unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
             asked = Some(Instant::now());
@@ -880,6 +882,12 @@ pub fn run_child(win: *mut Opaque, wake: u32, args: &[&str], profile_root: &str,
     log(&format!("player: ended {status} after {} ms", t.elapsed().as_millis()));
     if mine {
         crate::lifecycle::unregister();
+    }
+    if crate::lifecycle::standalone()
+        && (crate::lifecycle::RELAUNCH.load(Ordering::SeqCst) || crate::lifecycle::standalone_stop_requested())
+    {
+        // The parent is about to exit. Do not raise it or request an external player.
+        return Some(0);
     }
     unsafe {
         SDL_ShowWindow(win);
