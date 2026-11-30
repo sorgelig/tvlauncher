@@ -44,7 +44,7 @@ pub struct Video {
 pub enum How {
     /// Sent as it is.
     Direct(Codec),
-    /// Decoded here and re-encoded to AC-3.
+    /// Decoded here and re-encoded to E-AC-3.
     Convert,
     /// The TV has no decoder for it.
     No,
@@ -1264,7 +1264,8 @@ unsafe fn run(
         (Mode::Dts | Mode::TrueHd, _) => Some(Codec::Eac3),
         (Mode::DtsCore, _) => Some(Codec::Pcm),
         (_, How::Direct(c)) => Some(c),
-        _ => Some(Codec::Ac3),
+        (_, How::Convert) => Some(Codec::Eac3),
+        _ => None,
     };
     let dv = match dv7 {
         Dv7::Convert => Some(Dv {
