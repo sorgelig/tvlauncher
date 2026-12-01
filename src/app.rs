@@ -3971,7 +3971,9 @@ mod tests {
     fn home_navigation_visits_the_topmost_visible_row() {
         let mut rows: Vec<Row> = (0..6).map(|_| Row::new("Test")).collect();
         for r in [WATCH, APPS, INPUTS] {
-            rows[r].items.push(Item::new("test".into(), "test".into(), Kind::App, None));
+            rows[r]
+                .items
+                .push(Item::new("test".into(), "test".into(), Kind::App, None));
         }
         assert_eq!(home_row_step(&rows, APPS, -1), Some(WATCH));
         assert_eq!(home_row_step(&rows, WATCH, -1), None);
@@ -3980,7 +3982,9 @@ mod tests {
         assert_eq!(home_row_step(&rows, INPUTS, 1), None);
         assert_eq!(home_row_step(&rows, APPS, 0), None);
         for r in [PINNED, PLEX, YOUTUBE] {
-            rows[r].items.push(Item::new("test".into(), "test".into(), Kind::App, None));
+            rows[r]
+                .items
+                .push(Item::new("test".into(), "test".into(), Kind::App, None));
         }
         assert_eq!(home_row_step(&rows, WATCH, -1), Some(PINNED));
         assert_eq!(home_row_step(&rows, APPS, -1), Some(YOUTUBE));
