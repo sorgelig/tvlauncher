@@ -2589,16 +2589,10 @@ impl App {
         if dx != 0 && col >= 0 && (col as usize) < row.items.len() {
             row.col = col as usize;
         }
-        let mut n = self.cur_row as i32 + dy;
-        while dy != 0 && n >= 0 && (n as usize) < self.rows.len() {
-            if !self.rows[n as usize].items.is_empty() {
-                self.cur_row = n as usize;
-                break;
-            }
-            n += dy;
-        }
-        // Up from the top row reaches the tabs, or the cog when there are none.
-        if dy < 0 && self.cur_row == self.first_row() {
+        if let Some(next) = home_row_step(&self.rows, self.cur_row, dy) {
+            self.cur_row = next;
+        } else if dy < 0 {
+            // Only reach the top bar when there is no nonempty row above the original focus.
             self.focus_top();
         }
     }
@@ -3850,6 +3844,18 @@ impl App {
     }
 }
 
+/// The next nonempty Home row in the requested direction, excluding the current row.
+fn home_row_step(rows: &[Row], current: usize, dy: i32) -> Option<usize> {
+    let mut n = current as i32 + dy;
+    while dy != 0 && n >= 0 && (n as usize) < rows.len() {
+        if !rows[n as usize].items.is_empty() {
+            return Some(n as usize);
+        }
+        n += dy;
+    }
+    None
+}
+
 fn visible_tabs(tabs: Vec<(String, String, bool)>) -> Vec<(String, String)> {
     let mut home = None;
     let shown: Vec<_> = tabs
@@ -3959,7 +3965,28 @@ fn local_time() -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::visible_tabs;
+    use super::{home_row_step, visible_tabs, Item, Kind, Row, APPS, INPUTS, PINNED, PLEX, WATCH, YOUTUBE};
+
+    #[test]
+    fn home_navigation_visits_the_topmost_visible_row() {
+        let mut rows: Vec<Row> = (0..6).map(|_| Row::new("Test")).collect();
+        for r in [WATCH, APPS, INPUTS] {
+            rows[r].items.push(Item::new("test".into(), "test".into(), Kind::App, None));
+        }
+        assert_eq!(home_row_step(&rows, APPS, -1), Some(WATCH));
+        assert_eq!(home_row_step(&rows, WATCH, -1), None);
+        assert_eq!(home_row_step(&rows, WATCH, 1), Some(APPS));
+        assert_eq!(home_row_step(&rows, INPUTS, -1), Some(APPS));
+        assert_eq!(home_row_step(&rows, INPUTS, 1), None);
+        assert_eq!(home_row_step(&rows, APPS, 0), None);
+        for r in [PINNED, PLEX, YOUTUBE] {
+            rows[r].items.push(Item::new("test".into(), "test".into(), Kind::App, None));
+        }
+        assert_eq!(home_row_step(&rows, WATCH, -1), Some(PINNED));
+        assert_eq!(home_row_step(&rows, APPS, -1), Some(YOUTUBE));
+        assert_eq!(home_row_step(&rows, YOUTUBE, -1), Some(PLEX));
+        assert_eq!(home_row_step(&rows, PINNED, -1), None);
+    }
 
     #[test]
     fn hidden_home_returns_only_when_no_other_tabs_are_visible() {
