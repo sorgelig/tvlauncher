@@ -307,6 +307,12 @@ pub struct App {
     detail: Option<Box<detail::Page>>,
     /// The title pages a related title was opened from, for Back.
     detail_back: Vec<String>,
+    /// Keep the Home title's backdrop independent of its row and the featured wallpaper.
+    detail_watch_bg: Option<String>,
+    /// The Home title played from this detail page, to restore focus when Back closes it.
+    detail_played: Option<(usize, String)>,
+    /// A playback refresh may arrive after Back; cancel this on the next user action.
+    watch_focus_pending: Option<(usize, String)>,
     prefetch: Sender<(detail::Backend, &'static str, library::Source, Vec<String>)>,
     _prefetch_live: Arc<()>,
     /// The focus is on the tabs at the top.
@@ -472,6 +478,9 @@ impl App {
             ok_down: None,
             detail: None,
             detail_back: vec![],
+            detail_watch_bg: None,
+            detail_played: None,
+            watch_focus_pending: None,
             prefetch,
             _prefetch_live: prefetch_live,
             cog_f: 0.0,
@@ -1340,7 +1349,9 @@ impl App {
             return false;
         };
         let title = library::Title::from_watch(id, item);
+        let bg = item.bg.clone();
         self.show_detail_page(backend, title, pre, src);
+        self.detail_watch_bg = bg;
         true
     }
 
@@ -1358,6 +1369,9 @@ impl App {
             d.refresh_history();
         }
         self.detail = Some(Box::new(page));
+        self.detail_watch_bg = None;
+        self.detail_played = None;
+        self.watch_focus_pending = None;
         if let Some(lib) = self.libs.iter_mut().find(|l| l.pages.contains_key(&self.tab)) {
             lib.asked.clear();
         }
@@ -1505,6 +1519,10 @@ impl App {
             log("play: the simulator has no player");
             return true;
         }
+        let return_watch = self.detail_watch_key().map(|key| {
+            let row = if key.starts_with("plex:") { PLEX } else { WATCH };
+            (row, key)
+        });
         let code = crate::player::run_child(
             self.win,
             self.wake,
@@ -1513,6 +1531,11 @@ impl App {
             self.manager(),
         );
         let not_played = code.is_some_and(|c| c == 1 || c == i32::from(crate::film::ELSEWHERE));
+        if code == Some(0) {
+            // The old external app's saved focus must not override the watched title.
+            let _ = std::fs::remove_file(data::FOCUS_FILE);
+            self.detail_played = return_watch;
+        }
         self.prefs.look = Prefs::load(&self.profile_root).look;
         if let Ok(id) = std::fs::read_to_string(crate::player::PAGE) {
             let _ = std::fs::remove_file(crate::player::PAGE);
@@ -1677,6 +1700,7 @@ impl App {
     }
 
     fn apply_launch_lists(&mut self, (mut apps, mut inputs): (Vec<Item>, Vec<Item>)) {
+        let (key, col) = (self.focused_key(), self.rows[self.cur_row].col);
         if self.kid() && self.editing.is_none() {
             apps.retain(|app| self.can_launch(app));
             inputs.clear();
@@ -1687,7 +1711,7 @@ impl App {
         self.rebuild_apps();
         self.rows[INPUTS].items = inputs;
         self.hero_key = None;
-        self.refocus(None, self.rows[self.cur_row].col);
+        self.refocus(key, col);
         for r in &mut self.rows {
             r.col = r.col.min(r.items.len().saturating_sub(1));
         }
@@ -1696,8 +1720,9 @@ impl App {
         } else {
             self.cur_row
         };
-        if self.luna.root.is_empty() {
+        if self.luna.root.is_empty() && self.detail.is_none() && self.watch_focus_pending.is_none() {
             if let Ok(last) = std::fs::read_to_string(data::FOCUS_FILE) {
+                let _ = std::fs::remove_file(data::FOCUS_FILE);
                 self.refocus(Some(last), 0);
             }
         }
@@ -1818,6 +1843,19 @@ impl App {
             self.rows[r].col = 0;
         } else {
             self.refocus(key, col);
+        }
+        if self.watch_focus_pending.as_ref().is_some_and(|(row, _)| *row == r) {
+            if let Some((row, key)) = self.watch_focus_pending.take() {
+                self.focus_watched(row, &key);
+            }
+        }
+    }
+
+    /// Return to the watched card if still present, otherwise the first card of that row.
+    fn focus_watched(&mut self, row: usize, key: &str) {
+        if let Some(col) = watched_column(&self.rows[row].items, key) {
+            self.cur_row = row;
+            self.rows[row].col = col;
         }
     }
 
@@ -2069,6 +2107,8 @@ impl App {
         }
         let focus = self.focused();
         if matches!(self.mode, Mode::Browse)
+            && self.detail.is_none()
+            && self.tab.is_empty()
             && self.featured(focus).is_some()
             && unsafe { SDL_GetTicks() }.wrapping_sub(self.home_bg_at) >= FEATURED_MS
         {
@@ -2082,15 +2122,31 @@ impl App {
             self.hero_key = focus_key;
             self.hero_a = 0.0;
         }
-        match self.lib_page().map(|p| p.backdrop(&self.g)) {
-            Some(Some(bg)) => self.request_bg(bg.as_deref()),
-            // The focused title's backdrop is on its way: the one shown stays until it is here.
-            Some(None) => {}
-            None => {
-                let bg = focus
-                    .and_then(|(r, c)| self.rows[r].items[c].bg.clone())
-                    .or_else(|| self.home_bg.as_ref().map(|b| b.path.clone()));
-                self.request_bg(bg.as_deref());
+        if self.tab.is_empty() && self.detail.is_some() {
+            // The title page must not inherit a different Home card or the rotating featured picture.
+            if self.detail_watch_bg.is_none() {
+                let key = self.detail_watch_key();
+                self.detail_watch_bg = key.as_ref().and_then(|key| {
+                    self.rows
+                        .iter()
+                        .flat_map(|r| &r.items)
+                        .find(|it| &it.key == key)
+                        .and_then(|it| it.bg.clone())
+                });
+            }
+            let bg = self.detail_watch_bg.clone();
+            self.request_bg(bg.as_deref());
+        } else {
+            match self.lib_page().map(|p| p.backdrop(&self.g)) {
+                Some(Some(bg)) => self.request_bg(bg.as_deref()),
+                // The focused title's backdrop is on its way: the one shown stays until it is here.
+                Some(None) => {}
+                None => {
+                    let bg = focus
+                        .and_then(|(r, c)| self.rows[r].items[c].bg.clone())
+                        .or_else(|| self.home_bg.as_ref().map(|b| b.path.clone()));
+                    self.request_bg(bg.as_deref());
+                }
             }
         }
         self.take_bg();
@@ -3428,6 +3484,9 @@ impl App {
     /// False when the launcher should exit.
     pub fn handle(&mut self, e: &Event) -> bool {
         self.touched |= matches!(e.kind(), KEYDOWN | MOUSEBUTTONUP);
+        if matches!(e.kind(), KEYDOWN | MOUSEBUTTONDOWN) {
+            self.watch_focus_pending = None;
+        }
         match e.kind() {
             QUIT => return false,
             KEYUP if matches!(e.key_sym(), K_RETURN | K_KP_ENTER) => {
@@ -3517,6 +3576,14 @@ impl App {
                         Some(prev) => self.go_to_page(&prev),
                         None => {
                             self.detail = None;
+                            self.detail_watch_bg = None;
+                            if let Some((row, key)) = self.detail_played.take().filter(|_| self.tab.is_empty()) {
+                                self.focus_watched(row, &key);
+                                let refreshing = if row == WATCH { self.jf_pending } else { self.px_pending };
+                                if refreshing && !self.row_off(row) {
+                                    self.watch_focus_pending = Some((row, key));
+                                }
+                            }
                             self.return_to_search();
                         }
                     }
@@ -3822,6 +3889,9 @@ impl App {
         self.profile_expand = 0.0;
         self.detail = None;
         self.detail_back.clear();
+        self.detail_watch_bg = None;
+        self.detail_played = None;
+        self.watch_focus_pending = None;
         self.cog = false;
         self.tabs_f = false;
         self.search_f = false;
@@ -3854,6 +3924,11 @@ fn home_row_step(rows: &[Row], current: usize, dy: i32) -> Option<usize> {
         n += dy;
     }
     None
+}
+
+/// The last watched item may have moved, or disappeared if it was finished.
+fn watched_column(items: &[Item], key: &str) -> Option<usize> {
+    items.iter().position(|it| it.key == key).or_else(|| (!items.is_empty()).then_some(0))
 }
 
 fn visible_tabs(tabs: Vec<(String, String, bool)>) -> Vec<(String, String)> {
@@ -3965,7 +4040,18 @@ fn local_time() -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{home_row_step, visible_tabs, Item, Kind, Row, APPS, INPUTS, PINNED, PLEX, WATCH, YOUTUBE};
+    use super::{home_row_step, visible_tabs, watched_column, Item, Kind, Row, APPS, INPUTS, PINNED, PLEX, WATCH, YOUTUBE};
+
+    #[test]
+    fn playback_return_prefers_watched_card_then_first() {
+        let items = [
+            Item::new("jf:other".into(), "other".into(), Kind::Watch, None),
+            Item::new("jf:played".into(), "played".into(), Kind::Watch, None),
+        ];
+        assert_eq!(watched_column(&items, "jf:played"), Some(1));
+        assert_eq!(watched_column(&items, "jf:finished"), Some(0));
+        assert_eq!(watched_column(&[], "jf:played"), None);
+    }
 
     #[test]
     fn home_navigation_visits_the_topmost_visible_row() {
