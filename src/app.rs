@@ -3928,7 +3928,10 @@ fn home_row_step(rows: &[Row], current: usize, dy: i32) -> Option<usize> {
 
 /// The last watched item may have moved, or disappeared if it was finished.
 fn watched_column(items: &[Item], key: &str) -> Option<usize> {
-    items.iter().position(|it| it.key == key).or_else(|| (!items.is_empty()).then_some(0))
+    items
+        .iter()
+        .position(|it| it.key == key)
+        .or_else(|| (!items.is_empty()).then_some(0))
 }
 
 fn visible_tabs(tabs: Vec<(String, String, bool)>) -> Vec<(String, String)> {
@@ -4040,7 +4043,9 @@ fn local_time() -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{home_row_step, visible_tabs, watched_column, Item, Kind, Row, APPS, INPUTS, PINNED, PLEX, WATCH, YOUTUBE};
+    use super::{
+        home_row_step, visible_tabs, watched_column, Item, Kind, Row, APPS, INPUTS, PINNED, PLEX, WATCH, YOUTUBE,
+    };
 
     #[test]
     fn playback_return_prefers_watched_card_then_first() {
