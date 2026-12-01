@@ -400,7 +400,11 @@ fn app_icons(o: &Value, id: &str) -> Vec<String> {
             continue;
         }
         // Icons may live in a resource subdirectory; the custom icon belongs at the app root.
-        if let Some(dir) = path.ancestors().skip(1).find(|p| p.file_name().is_some_and(|n| n == id)) {
+        if let Some(dir) = path
+            .ancestors()
+            .skip(1)
+            .find(|p| p.file_name().is_some_and(|n| n == id))
+        {
             let p = dir.join("tvlauncherIcon.png").to_string_lossy().into_owned();
             if !custom.contains(&p) {
                 custom.push(p);
