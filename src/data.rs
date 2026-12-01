@@ -386,6 +386,32 @@ pub fn fetch_launch_lists(luna: Luna) -> std::sync::mpsc::Receiver<(Vec<u8>, Vec
     rx
 }
 
+/// Prefer an app's optional tvlauncher-specific image, without changing its stock Home icons.
+fn app_icons(o: &Value, id: &str) -> Vec<String> {
+    use std::path::Path;
+    let stock: Vec<String> = ["extraLargeIcon", "mediumLargeIcon", "largeIcon", "icon"]
+        .iter()
+        .filter_map(|k| s(o, k))
+        .collect();
+    let mut custom = Vec::new();
+    for icon in &stock {
+        let path = Path::new(icon);
+        if !path.is_absolute() {
+            continue;
+        }
+        // Icons may live in a resource subdirectory; the custom icon belongs at the app root.
+        if let Some(dir) = path.ancestors().skip(1).find(|p| p.file_name().is_some_and(|n| n == id)) {
+            let p = dir.join("tvlauncherIcon.png").to_string_lossy().into_owned();
+            if !custom.contains(&p) {
+                custom.push(p);
+            }
+        }
+    }
+    // The renderer tries these in order and skips any missing or unreadable image.
+    custom.extend(stock);
+    custom
+}
+
 fn apps_from_bytes(out: &[u8]) -> Vec<Item> {
     let j = serde_json::from_slice::<Value>(out).ok();
     let Some(points) = j.as_ref().and_then(|j| j["launchPoints"].as_array()) else {
@@ -398,9 +424,7 @@ fn apps_from_bytes(out: &[u8]) -> Vec<Item> {
             let mut it = Item::new(id.clone(), id, Kind::App, s(o, "title"));
             it.sub = s(o, "appDescription");
             it.removable = o["removable"].as_bool().unwrap_or(false) && !KEEP.iter().any(|k| id_of(o).starts_with(k));
-            for k in ["extraLargeIcon", "mediumLargeIcon", "largeIcon", "icon"] {
-                it.icons.extend(s(o, k));
-            }
+            it.icons = app_icons(o, &it.id);
             let c = s(o, "bgColor")
                 .filter(|c| c.contains('#'))
                 .or_else(|| s(o, "iconColor"));
@@ -636,6 +660,33 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_icon_precedes_stock_icons_at_the_app_root() {
+        let dir = "/media/developer/apps/usr/palm/applications/com.mydashboard.app";
+        let point = json!({
+            "id": "com.mydashboard.app",
+            "extraLargeIcon": format!("{dir}/resources/extraLargeIcon.png"),
+            "icon": format!("{dir}/icon.png"),
+        });
+        assert_eq!(
+            app_icons(&point, "com.mydashboard.app"),
+            [
+                format!("{dir}/tvlauncherIcon.png"),
+                format!("{dir}/resources/extraLargeIcon.png"),
+                format!("{dir}/icon.png"),
+            ]
+        );
+        let items = apps_from_bytes(&serde_json::to_vec(&json!({"launchPoints": [point]})).unwrap());
+        assert_eq!(items[0].icons[0], format!("{dir}/tvlauncherIcon.png"));
+    }
+
+    #[test]
+    fn shared_or_relative_icon_paths_keep_stock_order() {
+        let point = json!({"extraLargeIcon": "/shared/icons/large.png", "icon": "icon.png"});
+        assert_eq!(app_icons(&point, "demo.app"), ["/shared/icons/large.png", "icon.png"]);
+        assert!(app_icons(&json!({}), "demo.app").is_empty());
+    }
 
     #[test]
     fn continue_watching_snoozes_persist_and_expire_without_undoing_removals() {
