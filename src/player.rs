@@ -892,9 +892,8 @@ pub fn run_child(win: *mut Opaque, wake: u32, args: &[&str], profile_root: &str,
     if mine {
         crate::lifecycle::unregister();
     }
-    if crate::lifecycle::standalone()
-        && (crate::lifecycle::RELAUNCH.load(Ordering::SeqCst) || crate::lifecycle::standalone_stop_requested())
-    {
+    let relaunch = crate::lifecycle::RELAUNCH.load(Ordering::SeqCst);
+    if crate::lifecycle::standalone_stop_requested() || (crate::lifecycle::exit_on_home() && relaunch) {
         // The parent is about to exit. Do not raise it or request an external player.
         return Some(0);
     }
@@ -902,7 +901,12 @@ pub fn run_child(win: *mut Opaque, wake: u32, args: &[&str], profile_root: &str,
         SDL_ShowWindow(win);
         SDL_RaiseWindow(win);
     }
-    status.code()
+    if crate::lifecycle::native_home() && relaunch {
+        // Home stopped playback; do not fall back to an external player.
+        Some(0)
+    } else {
+        status.code()
+    }
 }
 
 #[cfg(test)]

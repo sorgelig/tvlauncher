@@ -6,9 +6,19 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-/// The shortcut starts this mode without owning LG Home.
+/// A root-side supervisor owns this process, rather than the bind-mount takeover.
 pub fn standalone() -> bool {
     std::env::var_os("TVLAUNCHER_STANDALONE").is_some()
+}
+
+/// The supervised native Home uses the standalone lock and stop request, but behaves as Home.
+pub fn native_home() -> bool {
+    standalone() && std::env::var_os("TVLAUNCHER_NATIVE_HOME").is_some()
+}
+
+/// A regular standalone shortcut exits on Home/Back; a native Home stays open.
+pub fn exit_on_home() -> bool {
+    standalone() && !native_home()
 }
 
 pub const STANDALONE_STOP: &str = "/tmp/tvlauncher-standalone-stop";
