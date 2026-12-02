@@ -295,9 +295,8 @@ impl Luna {
         crate::sdl::log(&format!("uninstall {id}"));
         let (tx, rx) = std::sync::mpsc::channel();
         let id = id.to_string();
-        let self_remove = id == "org.sorgelig.tvlauncher.home"
-            && native_context(&self.root)
-            && runtime_dir() == RUNTIME;
+        let self_remove =
+            id == "org.sorgelig.tvlauncher.home" && native_context(&self.root) && runtime_dir() == RUNTIME;
         std::thread::spawn(move || {
             if self_remove {
                 // The helper must survive termination of this launcher and its
