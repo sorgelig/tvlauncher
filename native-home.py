@@ -297,6 +297,14 @@ def cleanup_runtime():
     print("Uninstalled IPK runtime; user data preserved", flush=True)
 
 def uninstall():
+    # Restore Home even if SAM has not stopped the jailed entry yet.
+    # Release the state lock before attempting the supervisor lock.
+    with locked():
+        if not package_missing():
+            return False
+        luna(AM + "getAppInfo", {"id": LG, "properties": ["id"]})
+        if ENABLED.exists():
+            disable(show=True)
     # Same lock ordering as the supervisor (supervisor, then Home state).
     # Do not remove files from under a running launcher or deploy operation.
     with SUPERVISOR_LOCK.open("a") as f:
@@ -307,11 +315,8 @@ def uninstall():
         with locked():
             if not package_missing():
                 return False
-            # Require a responsive application manager before changing Home.
-            luna(AM + "getAppInfo", {"id": LG, "properties": ["id"]})
+            # If a concurrent launch re-enabled Home, retry from the start.
             if ENABLED.exists():
-                disable(show=True)
-            if not package_missing():
                 return False
             cleanup_runtime()
             return True
@@ -350,6 +355,9 @@ def watch():
     while True:
         time.sleep(15)
         try:
+            # Reset the absence timer even if the subsequent LS2 check fails.
+            if not package_missing():
+                missing_since = None
             missing_since, done = watch_step(missing_since)
             if done:
                 return

@@ -128,6 +128,24 @@ class NativeHome(unittest.TestCase):
         self.assertFalse(m.ENABLED.exists())
         self.assertIn(("launch", m.LG), self.calls)
 
+    def test_uninstall_restores_home_while_supervisor_busy(self):
+        m.enable()
+        lock = m.STATE / "supervisor.lock"
+        with lock.open("a") as f:
+            m.fcntl.flock(f, m.fcntl.LOCK_EX)
+            with patch.object(m, "SUPERVISOR_LOCK", lock), \
+                    patch.object(m, "package_missing", return_value=True), \
+                    patch.object(m, "luna"), patch.object(m, "cleanup_runtime") as cleanup:
+                self.assertFalse(m.uninstall())
+                cleanup.assert_not_called()
+                self.assertTrue(m.verify(m.LG))
+                self.assertFalse(m.ENABLED.exists())
+        with patch.object(m, "SUPERVISOR_LOCK", lock), \
+                patch.object(m, "package_missing", return_value=True), \
+                patch.object(m, "luna"), patch.object(m, "cleanup_runtime") as cleanup:
+            self.assertTrue(m.uninstall())
+            cleanup.assert_called_once()
+
     def test_uninstall_without_home_enabled(self):
         with patch.object(m, "SUPERVISOR_LOCK", m.STATE / "supervisor.lock"), \
                 patch.object(m, "package_missing", return_value=True), \
