@@ -95,6 +95,57 @@ class NativeHome(unittest.TestCase):
         self.assertTrue(m.ENABLED.exists())
         self.assertTrue(m.PROFILE.exists())
 
+    def test_uninstall_grace_and_upgrade(self):
+        root = m.STATE
+        apps = root / "apps"
+        apps.mkdir()
+        app = apps / m.APP
+        app.mkdir()
+        info = app / "appinfo.json"
+        with patch.object(m, "APPINFO", info), patch.object(m, "uninstall", return_value=True) as remove:
+            with patch.object(m.time, "monotonic", return_value=100):
+                self.assertEqual(m.watch_step(None), (100, False))
+            with patch.object(m.time, "monotonic", return_value=159):
+                self.assertEqual(m.watch_step(100), (100, False))
+            info.touch()
+            self.assertEqual(m.watch_step(100), (None, False))
+            info.unlink()
+            with patch.object(m.time, "monotonic", return_value=200):
+                self.assertEqual(m.watch_step(100), (100, True))
+            remove.assert_called_once()
+            app.rmdir()
+            apps.rmdir()
+            self.assertEqual(m.watch_step(100), (None, False))
+
+    def test_uninstall_restores_before_cleanup(self):
+        m.enable()
+        with patch.object(m, "SUPERVISOR_LOCK", m.STATE / "supervisor.lock"), \
+                patch.object(m, "package_missing", return_value=True), \
+                patch.object(m, "luna"), \
+                patch.object(m, "cleanup_runtime", side_effect=lambda: self.assertTrue(m.verify(m.LG))) as cleanup:
+            self.assertTrue(m.uninstall())
+            cleanup.assert_called_once()
+        self.assertFalse(m.ENABLED.exists())
+        self.assertIn(("launch", m.LG), self.calls)
+
+    def test_uninstall_without_home_enabled(self):
+        with patch.object(m, "SUPERVISOR_LOCK", m.STATE / "supervisor.lock"), \
+                patch.object(m, "package_missing", return_value=True), \
+                patch.object(m, "luna"), patch.object(m, "cleanup_runtime") as cleanup:
+            self.assertTrue(m.uninstall())
+            cleanup.assert_called_once()
+        self.assertEqual(self.calls, [])
+
+    def test_failed_stock_launch_retains_recovery_state(self):
+        m.enable()
+        with patch.object(m, "launch", side_effect=RuntimeError("temporary LS2 failure")):
+            with self.assertRaises(RuntimeError):
+                m.disable(show=True)
+        self.assertTrue(m.ENABLED.exists())
+        self.assertFalse(m.PROFILE.exists())
+        m.disable(show=True)
+        self.assertFalse(m.ENABLED.exists())
+
     def test_crash_rollback(self):
         m.enable()
         for _ in range(3):

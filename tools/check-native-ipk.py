@@ -24,7 +24,7 @@ with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as t:
     def get(name):
         return t.extractfile(prefix + name).read()
     info = json.loads(get("appinfo.json"))
-    assert info["version"] == "0.1.7"
+    assert info["version"] == "0.1.8"
     for name in ["native-probe", "payload/tvlauncher"]:
         data = get(name)
         assert data[:4] == b"\x7fELF" and data[4] == 1 and data[18:20] == b"\x28\x00"

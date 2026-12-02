@@ -118,7 +118,7 @@ jobs:
       - name: Package
         run: |
           make release NIGHTLY="$NIGHTLY"
-          python3 tools/check-native-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.7_arm.ipk
+          python3 tools/check-native-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.8_arm.ipk
           # the precompiled std would emit an ARMv6 barrier that is SIGILL on the TV
           n=$(~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-objdump -d target/arm-unknown-linux-gnueabi/release/tvlauncher | grep -c p15 || true)
           [ "$n" = 0 ] || { echo "::error::the binary contains $n CP15 instructions"; exit 1; }

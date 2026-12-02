@@ -34,10 +34,15 @@ to the original takeover after disabling native Home, run takeover.sh boot on
 and takeover.sh on. The native Home guard is independent of Magic Mapper.
 
 Bootd loads its rules at full power-on. After changing modes, power off with
-the remote and turn the TV back on normally. Do not uninstall the native IPK
-or update TV firmware while native Home is enabled. Turn it off first.
-The guard attempts recovery after an uninstall or repeated launcher failures,
-but cannot repair a loss of root access or foreign modifications.
+the remote and turn the TV back on normally. The persistent IPK guard runs even when Start as Home is off. After the
+application has been continuously absent for at least 60 seconds, it waits
+for the supervisor to exit, restores and launches LG Home if needed, removes
+the dedicated runtime and matching LS2 role/manifest, and removes its boot
+hook. Settings, accounts, artwork, NOBOOT and the legacy installation remain.
+An upgrade that restores appinfo within the grace period is not an uninstall.
+Recovery retries transient service failures; foreign overrides are retained.
+For firmware updates, disable Start as Home first. The guard cannot repair a
+loss of root access or foreign modifications. SSH remains useful for recovery.
 
 Emergency SSH rollback:
 

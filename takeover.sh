@@ -186,15 +186,8 @@ watch() {
         fi
     done
 }
-role_ready() {
-    # Install only when both files are absent; never overwrite a working/custom role.
-    if [ ! -e "$ROLE" ] && [ ! -e "$MANIFEST" ]; then
-        case "$D" in
-            /media/developer/tvlauncher|/var/lib/webosbrew/tvlauncher-runtime) ;;
-            *) fail 'Unexpected installation directory'; return 1 ;;
-        esac
-        mkdir -p /var/luna-service2/roles.d /var/luna-service2/manifests.d || return 1
-        cat > "$ROLE.new" <<JSON
+role_payload() {
+        cat > "$1" <<JSON
 {
     "exeName": "$D/tvlauncher",
     "type": "privileged",
@@ -294,7 +287,7 @@ role_ready() {
 }
 JSON
         [ "$?" = 0 ] || return 1
-        cat > "$MANIFEST.new" <<JSON
+        cat > "$2" <<JSON
 {
     "id": "$ROLE_ID",
     "version": "1.0.0",
@@ -304,6 +297,16 @@ JSON
 }
 JSON
         [ "$?" = 0 ] || return 1
+}
+role_ready() {
+    # Install only when both files are absent; never overwrite a working/custom role.
+    if [ ! -e "$ROLE" ] && [ ! -e "$MANIFEST" ]; then
+        case "$D" in
+            /media/developer/tvlauncher|/var/lib/webosbrew/tvlauncher-runtime) ;;
+            *) fail 'Unexpected installation directory'; return 1 ;;
+        esac
+        mkdir -p /var/luna-service2/roles.d /var/luna-service2/manifests.d || return 1
+        role_payload "$ROLE.new" "$MANIFEST.new" || return 1
         mv "$ROLE.new" "$ROLE" || return 1
         mv "$MANIFEST.new" "$MANIFEST" || { rm -f "$ROLE"; return 1; }
         say 'Installed webOS 25 LS2 playback role.'
@@ -314,6 +317,22 @@ JSON
     # Do not change or broaden the previously tested playback permissions.
     ls-control scan-volatile-dirs >/dev/null 2>&1 || say 'Warning: LS2 rescan failed; existing role may still be active.'
 }
+role_remove() (
+    # Compare with exactly the role this project generates, including v0.1.7.
+    # Preserve a customized pair or any symlink rather than guessing ownership.
+    tmp=$(mktemp -d /var/run/tvlauncher-role.XXXXXX) || exit 1
+    trap 'rm -rf "$tmp"' EXIT
+    role_payload "$tmp/role" "$tmp/manifest" || exit 1
+    for pair in role manifest; do
+        if [ "$pair" = role ]; then file=$ROLE; else file=$MANIFEST; fi
+        if [ -L "$file" ] || { [ -e "$file" ] && { [ ! -f "$file" ] || ! cmp -s "$file" "$tmp/$pair"; }; }; then
+            say "Preserving modified LS2 role/manifest: $file"
+            exit 0
+        fi
+    done
+    rm -f "$ROLE" "$MANIFEST" || exit 1
+    ls-control scan-volatile-dirs >/dev/null 2>&1 || say 'Warning: LS2 rescan failed; removal will apply after reboot.'
+)
 restore() {
     if mounted; then
         owned || { fail 'Home is mounted by another integration; refusing to unmount'; return 1; }
@@ -436,10 +455,11 @@ boot25() {
 }
 # The secure runtime only needs playback preparation, never a bind mount.
 if [ "$D" = /var/lib/webosbrew/tvlauncher-runtime ]; then
-    [ "${1:-}" = prepare ] || { fail "Native runtime supports prepare only"; exit 1; }
+    case "${1:-}" in prepare|unprepare) ;; *) fail "Native runtime supports prepare/unprepare only"; exit 1 ;; esac
     exec 9>/tmp/tvlauncher-home25.lock || exit 1
     flock -w 20 9 || exit 1
-    role_ready; exit $?
+    case "$1" in prepare) role_ready ;; unprepare) role_remove ;; esac
+    exit $?
 fi
 # Stock Flutter Home or the currently mounted, previously tested replacement.
 # Never select the legacy executable method just because our mounted manifest is native.
