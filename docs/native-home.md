@@ -40,6 +40,12 @@ and launches LG Home if needed, then waits for the supervisor to exit before
 removing the dedicated runtime, matching LS2 role/manifest and its boot hook. Settings, accounts, artwork, NOBOOT and the legacy installation remain.
 An upgrade that restores appinfo within the grace period is not an uninstall.
 Recovery retries transient service failures; foreign overrides are retained.
+When uninstalling tvlauncher from its own Apps menu, a detached root helper
+restores and launches LG Home before requesting IPK removal. If recovery
+fails, removal is not requested; diagnostics are in
+/var/lib/webosbrew/tvlauncher-native/self-uninstall.log.
+The guard checks package presence every 15 seconds, but verifies Home via LS2
+only once per minute to reduce service traffic during playback.
 For firmware updates, disable Start as Home first. The guard cannot repair a
 loss of root access or foreign modifications. SSH remains useful for recovery.
 

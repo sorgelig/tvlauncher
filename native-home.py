@@ -30,6 +30,8 @@ RUNTIME = Path("/var/lib/webosbrew/tvlauncher-runtime")
 RUNTIME_GUARD = Path("/var/lib/webosbrew/init.d/26-tvlauncher-runtime")
 SUPERVISOR_LOCK = Path("/var/run/tvlauncher-native-supervisor.lock")
 UNINSTALL_GRACE = 60
+POLL_INTERVAL = 15
+HOME_CHECK_INTERVAL = 60
 NOBOOT = DATA / "NOBOOT"
 APPINFO = Path("/media/developer/apps/usr/palm/applications") / APP / "appinfo.json"
 CRASHES = Path("/tmp/tvlauncher-native-crashes.json")
@@ -132,7 +134,7 @@ def safe_installation():
                     raise RuntimeError("Unexpected library/support file: " + str(f))
                 f.chmod(f.stat().st_mode & 0o777 & ~0o022)
 
-def guard_link():
+def guard_link(restart=False):
     if D == RUNTIME:
         target = D / "native-home-guard.sh"
         if present(RUNTIME_GUARD):
@@ -152,9 +154,12 @@ def guard_link():
                 if proc.stat().st_uid != 0:
                     continue
                 args = (proc / "cmdline").read_bytes().split(b"\0")
-                if len(args) == 4 and args[2:] == [b"guard", b""] and (
+                if len(args) == 4 and args[-1] == b"" and (
                         Path(os.fsdecode(args[0])).name == "python3" and
-                        os.fsdecode(args[1]) in (str(D / "native-home.py"), str(DATA / "native-home.py"))):
+                        ((args[2] == b"guard" and
+                          os.fsdecode(args[1]) in (str(D / "native-home.py"), str(DATA / "native-home.py"))) or
+                         (restart and args[2] == b"watch" and
+                          os.fsdecode(args[1]) == str(D / "native-home.py")))):
                     os.kill(int(proc.name), signal.SIGTERM)
             except (OSError, ValueError):
                 continue
@@ -321,7 +326,7 @@ def uninstall():
             cleanup_runtime()
             return True
 
-def watch_step(missing_since):
+def watch_step(missing_since, check_home=True):
     if package_missing():
         now = time.monotonic()
         if missing_since is None:
@@ -331,6 +336,8 @@ def watch_step(missing_since):
         return missing_since, False
     if not present(APPINFO):
         # Application storage is not ready; reset the absence timer.
+        return None, False
+    if not check_home:
         return None, False
     with locked():
         if ENABLED.exists():
@@ -352,19 +359,38 @@ def watch_step(missing_since):
 
 def watch():
     missing_since = None
+    next_home_check = 0
     while True:
-        time.sleep(15)
+        time.sleep(POLL_INTERVAL)
         try:
-            # Reset the absence timer even if the subsequent LS2 check fails.
+            # Cheap filesystem checks only on most wakeups; avoid periodic
+            # LS2 process launches and service traffic during playback.
             if not package_missing():
                 missing_since = None
-            missing_since, done = watch_step(missing_since)
+            now = time.monotonic()
+            check_home = now >= next_home_check
+            if check_home:
+                next_home_check = now + HOME_CHECK_INTERVAL
+            missing_since, done = watch_step(missing_since, check_home)
             if done:
                 return
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
             # In particular, a temporary LS2 failure during rollback must
             # not kill the only process capable of restoring LG Home.
             print("Runtime guard:", exc, flush=True)
+
+def self_uninstall():
+    # Invoked in a separate session: survives the native entry and its
+    # supervisor being terminated by SAM when switching Home or removing APP.
+    # Do not ask the installer to remove anything until stock Home is restored.
+    if D != RUNTIME:
+        raise RuntimeError("Self-uninstall requires the IPK runtime")
+    if ENABLED.exists():
+        disable(show=True)
+    else:
+        launch(LG)
+    luna("luna://com.webos.appInstallService/remove", {"id": APP})
+    print("Self-uninstall requested after launching LG Home", flush=True)
 
 def crash():
     if not ENABLED.exists():
@@ -397,10 +423,21 @@ def main():
             enable(action == "adopt")
         elif action == "off":
             disable()
-        elif action == "repair-hook":
+        elif action in ("repair-hook", "restart-hook"):
             if D == RUNTIME or ENABLED.exists():
-                guard_link()
-                subprocess.run(["sh", str(D / "native-home-guard.sh")], check=True)
+                guard_link(restart=action == "restart-hook")
+                subprocess.run(["sh", str(D / "native-home-guard.sh"),
+                                "restart" if action == "restart-hook" else ""], check=True)
+        elif action == "self-uninstall":
+            # Keep diagnostics outside the app directory and independent of
+            # the calling process, which may disappear as LG Home launches.
+            with (STATE / "self-uninstall.log").open("a") as log, \
+                    contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                try:
+                    self_uninstall()
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    print("Self-uninstall refused:", exc, flush=True)
+                    sys.exit(1)
         elif action == "stock":
             launch(LG)
         elif action == "toggle-stock":

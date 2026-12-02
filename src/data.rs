@@ -295,7 +295,26 @@ impl Luna {
         crate::sdl::log(&format!("uninstall {id}"));
         let (tx, rx) = std::sync::mpsc::channel();
         let id = id.to_string();
+        let self_remove = id == "org.sorgelig.tvlauncher.home"
+            && native_context(&self.root)
+            && runtime_dir() == RUNTIME;
         std::thread::spawn(move || {
+            if self_remove {
+                // The helper must survive termination of this launcher and its
+                // process group when LG Home is launched or the IPK is removed.
+                let result = Command::new("setsid")
+                    .arg("python3")
+                    .arg(format!("{RUNTIME}/native-home.py"))
+                    .arg("self-uninstall")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                crate::sdl::log(&format!("self-uninstall: {result:?}"));
+                let _ = tx.send(());
+                unsafe { crate::sdl::SDL_PushEvent(&mut crate::sdl::Event::new(wake)) };
+                return;
+            }
             let luna = |uri: &str, body: &str| {
                 Command::new("/usr/bin/luna-send")
                     .args(["-n", "1", "-w", "5000", uri, body])

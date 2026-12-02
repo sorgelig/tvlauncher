@@ -10,7 +10,11 @@ else
 fi
 (
     exec 8>"$lock"
-    flock -n 8 || exit 0
+    if [ "${1:-}" = restart ]; then
+        flock -w 5 8 || exit 0
+    else
+        flock -n 8 || exit 0
+    fi
     exec setsid python3 "$D/native-home.py" "$action"
 ) </dev/null >>/tmp/tvlauncher-native-guard.log 2>&1 &
 exit 0

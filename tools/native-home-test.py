@@ -164,6 +164,43 @@ class NativeHome(unittest.TestCase):
         m.disable(show=True)
         self.assertFalse(m.ENABLED.exists())
 
+    def test_self_uninstall_order(self):
+        m.enable()
+        with patch.object(m, "RUNTIME", m.D), patch.object(m, "luna",
+                side_effect=lambda uri, args: self.calls.append((uri, args))):
+            m.self_uninstall()
+        self.assertTrue(m.verify(m.LG))
+        self.assertFalse(m.ENABLED.exists())
+        self.assertEqual(self.calls[-2:], [
+            ("launch", m.LG),
+            ("luna://com.webos.appInstallService/remove", {"id": m.APP})])
+
+    def test_self_uninstall_refuses_when_stock_launch_fails(self):
+        m.enable()
+        with patch.object(m, "RUNTIME", m.D), patch.object(m, "luna") as remove, \
+                patch.object(m, "launch", side_effect=RuntimeError("LG Home unavailable")):
+            with self.assertRaises(RuntimeError):
+                m.self_uninstall()
+            remove.assert_not_called()
+        self.assertTrue(m.ENABLED.exists())
+
+    def test_self_uninstall_with_home_off(self):
+        with patch.object(m, "RUNTIME", m.D), patch.object(m, "luna",
+                side_effect=lambda uri, args: self.calls.append((uri, args))):
+            m.self_uninstall()
+        self.assertEqual(self.calls, [
+            ("launch", m.LG),
+            ("luna://com.webos.appInstallService/remove", {"id": m.APP})])
+
+    def test_lightweight_poll_skips_home_services(self):
+        m.enable()
+        with patch.object(m, "package_missing", return_value=False), \
+                patch.object(m, "present", return_value=True), \
+                patch.object(m, "installed") as installed, patch.object(m, "luna") as luna:
+            self.assertEqual(m.watch_step(None, check_home=False), (None, False))
+            installed.assert_not_called()
+            luna.assert_not_called()
+
     def test_crash_rollback(self):
         m.enable()
         for _ in range(3):
