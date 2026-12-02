@@ -178,15 +178,29 @@ pub fn hbr_run(action: &'static str, wake: u32) -> std::sync::mpsc::Receiver<Str
 
 const BOOT_HOOK: &str = "/var/lib/webosbrew/init.d/20-tvlauncher-home";
 
-/// Whether the TV starts this launcher as Home at boot (`takeover.sh boot`).
+const NATIVE_STATE: &str = "/var/lib/webosbrew/tvlauncher-native/enabled.json";
+
+pub fn native_context(root: &str) -> bool {
+    root.is_empty() && std::env::var_os("TVLAUNCHER_NATIVE_HOME").is_some()
+}
+
+/// Whether the TV starts this launcher as Home at boot.
 pub fn boot_on(root: &str) -> bool {
+    if native_context(root) {
+        return std::path::Path::new(NATIVE_STATE).exists();
+    }
     std::fs::symlink_metadata(format!("{root}{BOOT_HOOK}")).is_ok()
+        && !std::path::Path::new(&format!("{root}{DIR}/NOBOOT")).exists()
 }
 
 /// Turns the start at boot on or off. Not in the simulator.
 pub fn set_boot(root: &str, on: bool) {
     crate::sdl::log(&format!("start at boot: {on}"));
     if root.is_empty() {
+        if native_context(root) {
+            native_home_command(if on { "on" } else { "off" });
+            return;
+        }
         let _ = Command::new("/bin/sh")
             .arg(format!("{DIR}/takeover.sh"))
             .args(["boot", if on { "on" } else { "off" }])
@@ -194,6 +208,22 @@ pub fn set_boot(root: &str, on: bool) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+    }
+}
+
+pub fn native_home_command(action: &str) {
+    let out = Command::new("python3")
+        .arg(format!("{DIR}/native-home.py"))
+        .arg(action)
+        .stdin(Stdio::null())
+        .output();
+    match out {
+        Ok(out) => crate::sdl::log(&format!(
+            "native Home: {} {}",
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+        Err(e) => crate::sdl::log(&format!("native Home: {e}")),
     }
 }
 

@@ -13,7 +13,9 @@ pub fn standalone() -> bool {
 
 /// The supervised native Home uses the standalone lock and stop request, but behaves as Home.
 pub fn native_home() -> bool {
-    standalone() && std::env::var_os("TVLAUNCHER_NATIVE_HOME").is_some()
+    standalone()
+        && std::env::var_os("TVLAUNCHER_NATIVE_HOME").is_some()
+        && std::path::Path::new("/var/lib/webosbrew/tvlauncher-native/enabled.json").exists()
 }
 
 /// A regular standalone shortcut exits on Home/Back; a native Home stays open.

@@ -9,6 +9,9 @@ D=/media/developer/tvlauncher
 cd "$D"
 exec 9>/tmp/tvlauncher-icon-toggle.lock
 flock -w 15 9 || exit 1
+if [ -f /var/lib/webosbrew/tvlauncher-native/enabled.json ]; then
+    exec python3 "$D/native-home.py" toggle-stock
+fi
 if [ -f /tmp/tvlauncher-home ] || [ -f /tmp/tvlauncher-home25-owned ]; then
     sh "$D/takeover.sh" off
     exit

@@ -326,6 +326,7 @@ restore() {
 }
 activate() {
     if [ -n "${BOOT:-}" ] && [ -e "$D/NOBOOT" ]; then return 0; fi
+    [ ! -f /var/lib/webosbrew/tvlauncher-native/enabled.json ] || { fail 'Disable native Home first'; return 1; }
     [ -x "$D/tvlauncher" ] || { fail 'tvlauncher executable missing'; return 1; }
     if owned; then
         # Adopt the already working takeover25.sh mount without restarting it.
@@ -395,6 +396,7 @@ boot25() {
     case "${1:-status}" in
         on)
             [ -d /var/lib/webosbrew ] || { fail 'webosbrew startup directory missing'; return 1; }
+            [ ! -f /var/lib/webosbrew/tvlauncher-native/enabled.json ] || { fail 'Disable native Home first'; return 1; }
             [ -f "$D/boot.sh" ] || { fail 'Original boot.sh missing'; return 1; }
             role_ready || return 1
             if mounted && ! owned; then fail 'Home mounted by another integration'; return 1; fi
@@ -407,6 +409,7 @@ boot25() {
                 touch "$CYTV/DISABLE" && touch "$MADE" || return 1
             fi
             ln -sf "$D/boot.sh" "$HOOK" || return 1
+            rm -f "$D/NOBOOT"
             if owned; then touch "$COMMON_MARK" && start_watch; fi
             say 'Start as Home enabled (normal webosbrew boot hook; no early-start filter).'
             ;;

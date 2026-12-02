@@ -979,12 +979,20 @@ impl App {
                 entry(Act::Debloat(key), title, describe(key), Value::Switch(on))
             })
             .collect();
-        let startup = vec![entry(
+        let mut startup = vec![entry(
             Act::Boot,
             "Start as Home",
             "Opens this launcher as the Home screen every time the TV starts. If it keeps crashing, LG's Home comes back.",
             Value::Switch(boot_on(&self.luna.root)),
         )];
+        if data::native_context(&self.luna.root) && boot_on(&self.luna.root) {
+            startup.push(entry(
+                Act::StockHome,
+                "Open LG Home",
+                "Temporarily open LG Home. Press Home to return here; startup settings are unchanged.",
+                text("Open"),
+            ));
+        }
         let tabs = self
             .all_tabs()
             .into_iter()
@@ -2893,6 +2901,10 @@ impl App {
             if let Some(option) = option {
                 return self.account_option(&option);
             }
+        }
+        if act == Act::StockHome {
+            data::native_home_command("stock");
+            return;
         }
         if act == Act::Boot {
             set_boot(&self.luna.root, !boot_on(&self.luna.root));

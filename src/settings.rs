@@ -46,6 +46,7 @@ pub enum Act {
     /// One group of `debloat.sh`.
     Debloat(&'static str),
     Boot,
+    StockHome,
     /// A tab, by its place in the order.
     Tab(usize),
 }
