@@ -1,0 +1,24 @@
+{
+    "id": "org.sorgelig.tvlauncher.home",
+    "version": "0.1.5",
+    "vendor": "sorgelig",
+    "title": "tvlauncher",
+    "type": "native",
+    "main": "native-probe",
+    "icon": "icon80.png",
+    "largeIcon": "icon130.png",
+    "iconColor": "#15263b",
+    "bgColor": "#15263b",
+    "appCategory": [
+        "home"
+    ],
+    "resolution": "1920x1080",
+    "nativeLifeCycleInterfaceVersion": 2,
+    "handlesRelaunch": false,
+    "noSplashOnLaunch": true,
+    "requiredACG": [
+        "application.launcher",
+        "application.query",
+        "lunabus.query"
+    ]
+}

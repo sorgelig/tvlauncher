@@ -41,7 +41,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Packages for the checks
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev pkg-config shellcheck
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev pkg-config shellcheck clang lld
 
       - name: Checks
         run: |
@@ -53,6 +53,10 @@ jobs:
           sh -n tools/webosbrew-early.sh
           sh -n standalone/launch.sh
           python3 tools/build-standalone-ipk.py /tmp/tvlauncher-icon-test.ipk
+          python3 tools/build-standalone-ipk.py /tmp/tvlauncher-native-test.ipk --native
+          python3 tools/native-home-test.py
+          sh -n native-home-guard.sh
+          sh -n native-home/supervisor.sh
           sh tools/debloat-test.sh
           sh tools/early-test.sh
 
