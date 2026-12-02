@@ -5,9 +5,13 @@ registered Home app uses the rooted Homebrew service and a supervisor to run the
 shared launcher binary outside the jail. Requires root-enabled Homebrew,
 Python 3, and SSH for recovery. No system partition or snapshot is changed.
 
-Install the normal release package, then install the separate
-org.sorgelig.tvlauncher.home IPK using Dev Manager. Disable any existing mount
-takeover before opening the native app. In its Settings > This TV > Startup,
+Install the self-contained org.sorgelig.tvlauncher.home IPK using Dev Manager,
+then open tvlauncher from LG Home. No SSH, SCP or separate binary is needed
+for normal installation. The root-enabled bridge verifies and deploys the
+included executable, libraries and scripts into /media/developer/tvlauncher,
+prepares the playback role, and preserves all user files. Later launches skip
+deployment when the installed payload matches. Install a newer IPK and open
+it to update. Disable any existing mount takeover before opening the native app. In its Settings > This TV > Startup,
 enable Start as Home. Turning the switch off restores the stock Home profile
 and bootd configuration. Home/Back then exit the ordinary native app. The
 Open LG Home action explicitly launches LG Home without changing startup;
