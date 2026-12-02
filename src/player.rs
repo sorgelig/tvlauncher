@@ -406,13 +406,20 @@ impl Smp {
 
 /// The Load payload (the shape of ss4s and Native Jelly). `windowId` binds the picture to our exported window.
 fn payload(app: &str, window: &str, video: Codec, audio: Option<Codec>) -> String {
-    payload_dv(app, window, video, audio, None)
+    payload_dv(app, window, video, audio, None, None)
 }
 
 /// The same with Dolby Vision declared: `profile` is the stream's profile (5 or 8), which the pipeline then shows in
 /// Dolby Vision. The node sits in `contents`, as Native Jelly sends it (`with_dolby_hdr_info`).
-fn payload_dv(app: &str, window: &str, video: Codec, audio: Option<Codec>, profile: Option<u8>) -> String {
-    let p = payload_base(app, window, video, audio);
+fn payload_dv(
+    app: &str,
+    window: &str,
+    video: Codec,
+    audio: Option<Codec>,
+    profile: Option<u8>,
+    size: Option<(i32, i32)>,
+) -> String {
+    let p = payload_base(app, window, video, audio, size);
     // Profile 10 is Dolby Vision in AV1; the others are H.265's (and H.264's).
     let fits = |p: &u8| matches!((video, p), (Codec::H265 | Codec::H264, 5 | 8) | (Codec::Av1, 10));
     match profile.filter(fits) {
@@ -425,12 +432,14 @@ fn payload_dv(app: &str, window: &str, video: Codec, audio: Option<Codec>, profi
     }
 }
 
-fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>) -> String {
+fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, size: Option<(i32, i32)>) -> String {
     let (w, h) = if matches!(video, Codec::H265 | Codec::Av1 | Codec::Vp9) {
         (3840, 2160)
     } else {
         (1920, 1080)
     };
+    // H.264 can be UHD too. Never advertise less than the demuxer's picture size.
+    let (w, h) = size.map_or((w, h), |(vw, vh)| (w.max(vw), h.max(vh)));
     let mut codec = format!(r#""video":"{}""#, video.payload_name());
     if let Some(a) = audio {
         codec.push_str(&format!(r#","audio":"{}""#, a.payload_name()));
@@ -913,6 +922,18 @@ mod tests {
         for a in [Codec::Ac3, Codec::Eac3, Codec::Aac] {
             assert!(!payload("a", "w", Codec::H264, Some(a)).contains("pcmInfo"));
         }
+    }
+
+    #[test]
+    fn uhd_avc_load_declares_the_actual_picture_size() {
+        let p = payload_dv("a", "w", Codec::H264, Some(Codec::Ac3), None, Some((3840, 2160)));
+        let v: serde_json::Value = serde_json::from_str(&p).unwrap();
+        let a = &v["args"][0]["option"]["adaptiveStreaming"];
+        assert_eq!(a["maxWidth"], 3840);
+        assert_eq!(a["maxHeight"], 2160);
+        let p = payload_dv("a", "w", Codec::H264, None, None, Some((1280, 720)));
+        let v: serde_json::Value = serde_json::from_str(&p).unwrap();
+        assert_eq!(v["args"][0]["option"]["adaptiveStreaming"]["maxWidth"], 1920);
     }
 
     #[test]

@@ -556,7 +556,19 @@ impl Player {
             .filter(|d| matches!(d.profile, 5 | 8 | 10))
             .map(|d| d.profile);
         let profile = profile.filter(|_| dolby::tv_shows_dv());
-        let p = cstr(&payload_dv(APP, &window.0.to_string_lossy(), video, audio, profile));
+        let size = match src {
+            Source::File(d) => d.info.video.as_ref().map(|v| (v.w, v.h)),
+            Source::Server(_) => None,
+        };
+        log(&format!("film: decoder source size {size:?}"));
+        let p = cstr(&payload_dv(
+            APP,
+            &window.0.to_string_lossy(),
+            video,
+            audio,
+            profile,
+            size,
+        ));
         if unsafe { (smp.load)(smp.obj, p.as_ptr(), on_event) } & 0xff == 0 {
             return self.or_server(g, osd, direct, "The TV's player refused the video.", start);
         }
@@ -1144,7 +1156,12 @@ impl Player {
                     Fed::Refused(r) => {
                         refused += 1;
                         if refused <= 5 {
-                            log(&format!("film: Feed answered {r:?}"));
+                            log(&format!(
+                                "film: Feed answered {r:?} (video {}, {} bytes, pts {} ns)",
+                                au.video,
+                                au.data.len(),
+                                au.pts_ns
+                            ));
                         }
                     }
                 }
