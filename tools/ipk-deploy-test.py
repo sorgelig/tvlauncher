@@ -18,9 +18,10 @@ class Deploy(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.dest = root / "installed"
+        self.data = root / "data"
         self.source = root / "payload"
         self.source.mkdir()
-        for name, value in {"DEST": self.dest, "SOURCE": self.source,
+        for name, value in {"DEST": self.dest, "DATA": self.data, "SOURCE": self.source,
                             "ROLE": root / "role", "LS_MANIFEST": root / "manifest"}.items():
             p = patch.object(m, name, value)
             p.start()
@@ -31,6 +32,9 @@ class Deploy(unittest.TestCase):
         self.trusted_marker = m.trusted_marker
         p = patch.object(m, "prepare", side_effect=self.prepare)
         self.prepare_mock = p.start()
+        self.addCleanup(p.stop)
+        p = patch.object(m.subprocess, "run")
+        p.start()
         self.addCleanup(p.stop)
         self.files = sorted(m.REQUIRED | {"lib/libavformat-plx.so.63", "hbr/hbr.sh"})
         self.manifest = self.payload("1")
@@ -63,12 +67,12 @@ class Deploy(unittest.TestCase):
     def test_upgrade_preserves_user_data(self):
         m.deploy(self.manifest)
         for name in ("prefs.json", "NOBOOT", "cache.jpg"):
-            (self.dest / name).write_bytes(b"user data")
+            (self.data / name).write_bytes(b"user data")
         new = self.payload("2")
         self.assertTrue(m.deploy(new))
         self.assertEqual((self.dest / "tvlauncher").read_bytes(), b"2:tvlauncher")
         for name in ("prefs.json", "NOBOOT", "cache.jpg"):
-            self.assertEqual((self.dest / name).read_bytes(), b"user data")
+            self.assertEqual((self.data / name).read_bytes(), b"user data")
 
     def test_corrupt_payload_does_not_replace_existing_program(self):
         m.deploy(self.manifest)
@@ -91,6 +95,17 @@ class Deploy(unittest.TestCase):
         with self.assertRaises(OSError):
             m.deploy(self.manifest)
         self.assertFalse((self.dest / m.MARKER).exists())
+
+    def test_writable_source_parent_allowed(self):
+        self.source.chmod(0o777)
+        self.assertTrue(m.deploy(self.manifest))
+        self.assertTrue((self.dest / "tvlauncher").exists())
+
+    def test_writable_runtime_parent_refused(self):
+        self.dest.parent.chmod(0o777)
+        with self.assertRaises(RuntimeError):
+            m.deploy(self.manifest)
+        self.assertFalse(self.dest.exists())
 
     def test_path_traversal_refused(self):
         self.manifest["files"]["../outside"] = self.manifest["files"]["tvlauncher"]

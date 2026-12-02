@@ -18,6 +18,12 @@ CYTV=/media/developer/cleanyourtv
 MADE=$D/made-cytv-disable
 ROLE=/var/luna-service2/roles.d/tvlauncher.role.json
 MANIFEST=/var/luna-service2/manifests.d/tvlauncher.json
+ROLE_ID=tvlauncher
+if [ "$D" = /var/lib/webosbrew/tvlauncher-runtime ]; then
+    ROLE=/var/luna-service2/roles.d/tvlauncher-runtime.role.json
+    MANIFEST=/var/luna-service2/manifests.d/tvlauncher-runtime.json
+    ROLE_ID=tvlauncher-runtime
+fi
 SAM=luna://com.webos.applicationManager
 PAYLOAD='{"id":"com.webos.app.home"}'
 
@@ -183,11 +189,14 @@ watch() {
 role_ready() {
     # Install only when both files are absent; never overwrite a working/custom role.
     if [ ! -e "$ROLE" ] && [ ! -e "$MANIFEST" ]; then
-        [ "$D" = /media/developer/tvlauncher ] || { fail 'Unexpected installation directory'; return 1; }
+        case "$D" in
+            /media/developer/tvlauncher|/var/lib/webosbrew/tvlauncher-runtime) ;;
+            *) fail 'Unexpected installation directory'; return 1 ;;
+        esac
         mkdir -p /var/luna-service2/roles.d /var/luna-service2/manifests.d || return 1
-        cat > "$ROLE.new" <<'JSON'
+        cat > "$ROLE.new" <<JSON
 {
-    "exeName": "/media/developer/tvlauncher/tvlauncher",
+    "exeName": "$D/tvlauncher",
     "type": "privileged",
     "allowedNames": [
         "",
@@ -285,12 +294,12 @@ role_ready() {
 }
 JSON
         [ "$?" = 0 ] || return 1
-        cat > "$MANIFEST.new" <<'JSON'
+        cat > "$MANIFEST.new" <<JSON
 {
-    "id": "tvlauncher",
+    "id": "$ROLE_ID",
     "version": "1.0.0",
     "roleFiles": [
-        "/var/luna-service2/roles.d/tvlauncher.role.json"
+        "$ROLE"
     ]
 }
 JSON
@@ -425,6 +434,13 @@ boot25() {
         *) fail 'Usage: takeover.sh boot on|off|status'; return 2 ;;
     esac
 }
+# The secure runtime only needs playback preparation, never a bind mount.
+if [ "$D" = /var/lib/webosbrew/tvlauncher-runtime ]; then
+    [ "${1:-}" = prepare ] || { fail "Native runtime supports prepare only"; exit 1; }
+    exec 9>/tmp/tvlauncher-home25.lock || exit 1
+    flock -w 20 9 || exit 1
+    role_ready; exit $?
+fi
 # Stock Flutter Home or the currently mounted, previously tested replacement.
 # Never select the legacy executable method just because our mounted manifest is native.
 if [ -f "$MARK" ] || [ -f "$HOME_DIR/.tvlauncher-home25" ] ||

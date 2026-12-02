@@ -4,7 +4,7 @@ set -u
 owner=$1
 owner_start=$2
 session=$3
-D=/media/developer/tvlauncher
+D=/var/lib/webosbrew/tvlauncher-runtime
 APPID=org.sorgelig.tvlauncher.home
 STOP=/tmp/tvlauncher-standalone-stop
 child=

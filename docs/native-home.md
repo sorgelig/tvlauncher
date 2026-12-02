@@ -8,7 +8,9 @@ Python 3, and SSH for recovery. No system partition or snapshot is changed.
 Install the self-contained org.sorgelig.tvlauncher.home IPK using Dev Manager,
 then open tvlauncher from LG Home. No SSH, SCP or separate binary is needed
 for normal installation. The root-enabled bridge verifies and deploys the
-included executable, libraries and scripts into /media/developer/tvlauncher,
+included executable, libraries and scripts into /var/lib/webosbrew/tvlauncher-runtime,
+with a separate LS2 role for that executable. User data stays at
+/media/developer/tvlauncher. No LG directory permissions are changed.
 prepares the playback role, and preserves all user files. Later launches skip
 deployment when the installed payload matches. Install a newer IPK and open
 it to update. Disable any existing mount takeover before opening the native app. In its Settings > This TV > Startup,
@@ -39,7 +41,7 @@ but cannot repair a loss of root access or foreign modifications.
 
 Emergency SSH rollback:
 
-    python3 /media/developer/tvlauncher/native-home.py off
+    python3 /var/lib/webosbrew/tvlauncher-runtime/native-home.py off
 
 If the manager cannot run, remove only this project's bootd override
 (/var/luna/preferences/bootd.json) and profile override

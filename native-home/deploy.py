@@ -13,10 +13,11 @@ import subprocess
 import sys
 import tempfile
 
-DEST = Path("/media/developer/tvlauncher")
+DEST = Path("/var/lib/webosbrew/tvlauncher-runtime")
+DATA = Path("/media/developer/tvlauncher")
 SOURCE = Path("/media/developer/apps/usr/palm/applications/org.sorgelig.tvlauncher.home/payload")
-ROLE = Path("/var/luna-service2/roles.d/tvlauncher.role.json")
-LS_MANIFEST = Path("/var/luna-service2/manifests.d/tvlauncher.json")
+ROLE = Path("/var/luna-service2/roles.d/tvlauncher-runtime.role.json")
+LS_MANIFEST = Path("/var/luna-service2/manifests.d/tvlauncher-runtime.json")
 MARKER = ".ipk-payload.json"
 TOP = {"tvlauncher", "takeover.sh", "takeover-legacy.sh", "boot.sh", "debloat.sh",
        "native-home.py", "native-home-guard.sh", "LICENSE", "THIRD-PARTY-NOTICES.md"}
@@ -98,6 +99,8 @@ def deploy(manifest):
     if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
         raise RuntimeError("Unsafe installation parent: " + str(DEST.parent))
     secure_dir(DEST)
+    # Data stays on the larger application partition; never execute code from it.
+    secure_dir(DATA)
     for name in ("lib", "hbr"):
         secure_dir(DEST / name)
     marker = DEST / MARKER
@@ -129,6 +132,9 @@ def deploy(manifest):
             sync_dir(DEST / name)
         sync_dir(DEST)
         prepare()
+        # Migrate the known old guard hook only if native Home was already enabled.
+        subprocess.run(["python3", str(DEST / "native-home.py"), "repair-hook"],
+                       cwd=str(DEST), timeout=25, check=True)
         record = stage / "marker"
         with record.open("x") as f:
             json.dump(manifest, f, sort_keys=True)

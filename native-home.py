@@ -10,7 +10,9 @@ import sys
 import tempfile
 import time
 
-D = Path("/media/developer/tvlauncher")
+D = Path(__file__).resolve().parent
+DATA = Path("/media/developer/tvlauncher")
+LEGACY_GUARD = DATA / "native-home-guard.sh"
 APP = "org.sorgelig.tvlauncher.home"
 LG = "com.webos.app.home"
 AM = "luna://com.webos.applicationManager/"
@@ -21,7 +23,7 @@ PROFILE = Path("/var/webos-profile/override/tvlauncher_native_test_profile.json"
 STATE = Path("/var/lib/webosbrew/tvlauncher-native")
 ENABLED = STATE / "enabled.json"
 GUARD = Path("/var/lib/webosbrew/init.d/25-tvlauncher-native")
-NOBOOT = D / "NOBOOT"
+NOBOOT = DATA / "NOBOOT"
 APPINFO = Path("/media/developer/apps/usr/palm/applications") / APP / "appinfo.json"
 CRASHES = Path("/tmp/tvlauncher-native-crashes.json")
 
@@ -126,6 +128,9 @@ def safe_installation():
 def guard_link():
     if GUARD.is_symlink() and GUARD.resolve() == D / "native-home-guard.sh":
         return
+    if GUARD.is_symlink() and Path(os.readlink(str(GUARD))) == LEGACY_GUARD:
+        # Only migrate our known legacy hook, never overwrite another integration.
+        GUARD.unlink()
     if present(GUARD):
         raise RuntimeError("Foreign native Home guard hook")
     GUARD.parent.mkdir(parents=True, exist_ok=True)
@@ -172,7 +177,14 @@ def enable(adopt=False):
             raise RuntimeError("Existing boot/profile override; refusing to overwrite")
     safe_installation()
     guard_link()
-    NOBOOT.touch()
+    # Do not follow a symlink in the legacy data tree when creating the boot inhibit marker.
+    fd = os.open(str(NOBOOT.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        marker = os.open(NOBOOT.name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o644, dir_fd=fd)
+        os.close(marker)
+    finally:
+        os.close(fd)
     write(ENABLED, cfg)
     try:
         if not adopt:
@@ -254,6 +266,10 @@ def main():
             enable(action == "adopt")
         elif action == "off":
             disable()
+        elif action == "repair-hook":
+            if ENABLED.exists():
+                guard_link()
+                subprocess.run(["sh", str(D / "native-home-guard.sh")], check=False)
         elif action == "stock":
             launch(LG)
         elif action == "toggle-stock":

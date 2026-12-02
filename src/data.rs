@@ -7,6 +7,16 @@ use std::process::{Command, Stdio};
 
 /// Everything the launcher keeps on the TV's storage lives here (under `LAUNCHER_ROOT` in the simulator).
 pub const DIR: &str = "/media/developer/tvlauncher";
+pub const RUNTIME: &str = "/var/lib/webosbrew/tvlauncher-runtime";
+
+/// Keep code and libraries separate from the user-writable data partition on packaged installs.
+pub fn runtime_dir() -> &'static str {
+    if std::env::current_exe().is_ok_and(|p| p == std::path::Path::new(RUNTIME).join("tvlauncher")) {
+        RUNTIME
+    } else {
+        DIR
+    }
+}
 /// Writes `bytes` to `path` for the owner only, through a temporary file: the files it is used for hold tokens.
 pub fn write_private(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -136,7 +146,7 @@ pub fn apply_debloat(root: &str) {
         return;
     }
     let child = Command::new("/bin/sh")
-        .arg(format!("{DIR}/debloat.sh"))
+        .arg(format!("{}/debloat.sh", runtime_dir()))
         .arg("apply")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -149,7 +159,7 @@ pub fn apply_debloat(root: &str) {
 
 /// `hbr/hbr.sh status`: whether the receiver link's kernel module is installed and active.
 pub fn hbr_status() -> String {
-    crate::ff::lossless::hbr_status(DIR)
+    crate::ff::lossless::hbr_status(runtime_dir())
 }
 
 /// Runs `hbr/hbr.sh <action>` (`install` or `remove`) off the main thread; the one result line comes back on the channel,
@@ -158,7 +168,7 @@ pub fn hbr_run(action: &'static str, wake: u32) -> std::sync::mpsc::Receiver<Str
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let out = Command::new("/bin/sh")
-            .arg(format!("{DIR}/hbr/hbr.sh"))
+            .arg(format!("{}/hbr/hbr.sh", runtime_dir()))
             .arg(action)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -213,7 +223,7 @@ pub fn set_boot(root: &str, on: bool) {
 
 pub fn native_home_command(action: &str) {
     let out = Command::new("python3")
-        .arg(format!("{DIR}/native-home.py"))
+        .arg(format!("{}/native-home.py", runtime_dir()))
         .arg(action)
         .stdin(Stdio::null())
         .output();

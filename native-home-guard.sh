@@ -1,5 +1,5 @@
 #!/bin/sh
-D=/media/developer/tvlauncher
+D=$(dirname "$(readlink -f "$0")")
 [ -f /var/lib/webosbrew/tvlauncher-native/enabled.json ] || exit 0
 (
     exec 8>/var/run/tvlauncher-native-guard.lock
