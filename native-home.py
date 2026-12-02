@@ -199,7 +199,7 @@ def locked():
 def guard():
     failures = 0
     while ENABLED.exists():
-        time.sleep(10)
+        time.sleep(15)
         with locked():
             if not ENABLED.exists():
                 return
