@@ -1809,7 +1809,11 @@ impl Page {
             related,
             about,
             cols,
-            end: if collection { cols + 20.0 } else { cols + HEAD + col_h + 80.0 },
+            end: if collection {
+                cols + 20.0
+            } else {
+                cols + HEAD + col_h + 80.0
+            },
         }
     }
 
