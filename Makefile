@@ -93,6 +93,6 @@ release: arm $(FFMPEG_ARM) $(LIBASS_ARM) $(EARC_DIR)/earc_route-4.4.ko $(EARC_SR
 	tar -C dist -czf dist/$(PKG).tar.gz $(PKG)
 	cd dist && shasum -a 256 $(PKG).tar.gz > $(PKG).tar.gz.sha256 && cat $(PKG).tar.gz.sha256
 	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher_0.1.1_all.ipk
-	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.21_arm.ipk --native --payload dist/$(PKG)
+	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.22_arm.ipk --native --payload dist/$(PKG)
 
 .PHONY: arm sim shot deploy release qemu on off boot unboot ffmpeg-host libass-host

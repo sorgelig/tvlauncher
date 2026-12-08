@@ -83,6 +83,7 @@ pub struct Related {
 pub struct Info {
     pub series: bool,
     pub episode: bool,
+    pub collection: bool,
     pub genres: Vec<String>,
     /// The age rating ("PG-13", "DK-11").
     pub age: String,
@@ -154,7 +155,7 @@ pub struct Season {
 pub enum Got {
     /// The title, its seasons (none for a film) and the episode to watch next (season, episode).
     Loaded(Box<Info>, Vec<Season>, (usize, usize)),
-    /// Not a film or a series (a collection): the media app shows it.
+    /// Not a film, series or supported collection: the media app shows it.
     Elsewhere,
     Failed(String),
 }
@@ -754,7 +755,7 @@ fn trim(v: &Value) -> Value {
     let Value::Object(o) = v else { return v.clone() };
     let part = |k: &str, v| match k {
         "episodes" => keep(v, EP_FIELDS),
-        "similar" => keep(v, RELATED_FIELDS),
+        "similar" | "members" => keep(v, RELATED_FIELDS),
         _ => keep(v, FIELDS),
     };
     Value::Object(o.iter().map(|(k, v)| (k.clone(), part(k, v))).collect())
@@ -795,7 +796,17 @@ fn fetch(b: &Backend, id: &str) -> Result<Value, String> {
         Backend::Jellyfin(c) => {
             let user = &c.user_id;
             v["item"] = json(c.get_within(&format!("/Users/{user}/Items/{id}"), 15)?)?;
-            if v["item"]["Type"] != "Episode" {
+            if v["item"]["Type"] == "BoxSet" {
+                v["members"] = json(c.get_within(
+                    &format!(
+                        "/Users/{user}/Items?ParentId={id}&Recursive=false&Fields=ProviderIds&EnableImageTypes=Primary&ImageTypeLimit=1"
+                    ),
+                    20,
+                )?)?;
+                if !v["members"]["Items"].is_array() {
+                    return Err("Jellyfin returned no collection member list".into());
+                }
+            } else if v["item"]["Type"] != "Episode" {
                 v["similar"] = c
                     .get_within(
                         &format!("/Items/{id}/Similar?userId={user}&limit=16&Fields=ProviderIds"),
@@ -871,13 +882,31 @@ fn parse(jf: bool, v: &Value) -> Got {
         )
     };
     let kind = if jf { &o["Type"] } else { &o["type"] };
+    let collection = jf && kind == "BoxSet";
     let series = match kind.as_str().unwrap_or_default() {
         "Series" | "show" => true,
+        "BoxSet" if collection => false,
         "Movie" | "Episode" | "Video" | "MusicVideo" | "movie" | "episode" | "clip" => false,
         _ => return Got::Elsewhere,
     };
     let mut info = if jf { jf_info(o) } else { plex_info(o) };
     info.key = tmdb_key(v);
+    if collection {
+        info.related = v["members"]["Items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| {
+                matches!(
+                    o["Type"].as_str(),
+                    Some("Movie" | "Series" | "Video" | "MusicVideo" | "BoxSet")
+                )
+            })
+            .filter_map(jf_related)
+            .collect();
+        info.length = format!("{} titles", info.related.len());
+        return Got::Loaded(Box::new(info), vec![], (0, 0));
+    }
     let related = if jf { jf_related } else { plex_related };
     info.related = similar.as_array().into_iter().flatten().filter_map(related).collect();
     if !series {
@@ -1157,6 +1186,7 @@ fn jf_info(o: &Value) -> Info {
         key: None,
         series,
         episode: o["Type"] == "Episode",
+        collection: o["Type"] == "BoxSet",
         genres: o["Genres"]
             .as_array()
             .into_iter()
@@ -1244,6 +1274,7 @@ fn plex_info(o: &Value) -> Info {
         key: None,
         series: o["type"] == "show",
         episode: o["type"] == "episode",
+        collection: false,
         genres: tags("Genre"),
         age: s("contentRating"),
         scores,
@@ -1580,6 +1611,17 @@ impl Page {
         &self.id
     }
 
+    /// A collection member can be opened even when its own library tab is hidden.
+    pub fn collection_member(&self, id: &str) -> Option<(Backend, Title, &'static str, Source)> {
+        let info = self.info.as_ref().filter(|i| i.collection)?;
+        let member = info.related.iter().find(|r| r.id == id)?;
+        let mut title = Title::default();
+        title.id.clone_from(&member.id);
+        title.name.clone_from(&member.name);
+        title.key.clone_from(&member.key);
+        Some((self.backend.clone(), title, self.pre, self.src.clone()))
+    }
+
     pub fn watch_key(&self) -> String {
         let spec = self.backend.spec(&self.id, false);
         if self.backend.jf() {
@@ -1649,6 +1691,22 @@ impl Page {
                 if first || !same {
                     (self.season, self.ep) = next;
                 }
+                if info.collection {
+                    self.rel = self.rel.min(info.related.len().saturating_sub(1));
+                    if first || self.focus == Focus::Buttons {
+                        self.focus = if info.related.is_empty() {
+                            Focus::About
+                        } else {
+                            Focus::Related
+                        };
+                    } else if info.related.is_empty() && self.focus == Focus::Related {
+                        self.focus = Focus::About;
+                    } else if self.info.as_ref().is_some_and(|i| i.related.is_empty())
+                        && !info.related.is_empty()
+                    {
+                        self.focus = Focus::Related;
+                    }
+                }
                 self.info = Some(*info);
                 self.seasons = seasons;
                 self.note = None;
@@ -1660,7 +1718,7 @@ impl Page {
 
     /// Drops the related titles Home cannot open (not in any library tab).
     pub fn keep_related(&mut self, known: impl Fn(&str) -> bool) {
-        if let Some(i) = &mut self.info {
+        if let Some(i) = self.info.as_mut().filter(|i| !i.collection) {
             i.related.retain(|r| known(&r.id));
             self.rel = self.rel.min(i.related.len().saturating_sub(1));
             self.stale = true;
@@ -1676,6 +1734,14 @@ impl Page {
         let Some(info) = &self.info else {
             return vec![Focus::Buttons];
         };
+        if info.collection {
+            let mut rows = vec![];
+            if !info.related.is_empty() {
+                rows.push(Focus::Related);
+            }
+            rows.push(Focus::About);
+            return rows;
+        }
         let mut r = vec![Focus::Buttons];
         if self.seasons.len() > 1 {
             r.push(Focus::Seasons);
@@ -1748,6 +1814,10 @@ impl Page {
             self.buttons.clear();
             return;
         };
+        if info.collection {
+            self.buttons.clear();
+            return;
+        }
         let (target, resume, name) = if info.series {
             match self.next_up() {
                 Some(e) => (
@@ -1845,10 +1915,11 @@ impl Page {
             self.tex = x;
             return;
         };
-        let kind = match (i.series, i.episode, t.meta.is_empty()) {
-            (true, _, _) => "TV Show",
-            (_, true, true) => "Episode",
-            (_, true, false) => &t.meta,
+        let kind = match (i.collection, i.series, i.episode, t.meta.is_empty()) {
+            (true, _, _, _) => "Collection",
+            (_, true, _, _) => "TV Show",
+            (_, _, true, true) => "Episode",
+            (_, _, true, false) => &t.meta,
             _ => "Movie",
         };
         let line: Vec<&str> = std::iter::once(kind)
@@ -1896,7 +1967,7 @@ impl Page {
         x.seasons = self.seasons.iter().map(|s| g.text(g.f_label, &s.name, 0)).collect();
         x.heads = [
             "Cast & Crew",
-            "Related",
+            if i.collection { "In this collection" } else { "Related" },
             "About",
             "Information",
             "Languages",
@@ -1994,7 +2065,7 @@ impl Page {
 
     /// The focus is on the top row: Up from here goes to the tabs.
     pub fn at_top(&self) -> bool {
-        self.focus == Focus::Buttons
+        self.rows().first() == Some(&self.focus)
     }
 
     /// Moves the focus.
@@ -2878,7 +2949,7 @@ mod tests {
         assert_eq!(info.related[0].id, "r1");
         assert_eq!(info.related[0].key.as_deref(), Some("tmdbm7"), "kept by the trim");
         assert_eq!(info.streams.audio, ["French (AAC Stereo)"]);
-        assert_eq!(parse(b, &json!({ "item": { "Type": "BoxSet" } })), Got::Elsewhere);
+        assert_eq!(parse(b, &json!({ "item": { "Type": "MusicAlbum" } })), Got::Elsewhere);
 
         let root = std::env::temp_dir().join(format!("tvl-page-{}", std::process::id()));
         let root = root.to_str().unwrap();
@@ -3028,6 +3099,36 @@ mod tests {
             n += 1;
         }
         assert!(n > 0);
+    }
+
+    #[test]
+    fn jellyfin_collection_members_survive_the_cache() {
+        let v = json!({
+            "item": {"Type": "BoxSet", "Name": "Collection", "Overview": "A set of films"},
+            "similar": {"Items": [{"Id": "not-member", "Name": "Unrelated", "Type": "Movie"}]},
+            "members": {"Items": [
+                {"Id": "m1", "Name": "First", "Type": "Movie", "ImageTags": {"Primary": "p1"},
+                    "ProviderIds": {"Tmdb": "7"}},
+                {"Id": "m2", "Name": "Second", "Type": "Movie"},
+                {"Id": "c1", "Name": "Nested", "Type": "BoxSet"},
+                {"Id": "x", "Name": "Not playable", "Type": "Audio"}
+            ]}
+        });
+        let got = parse(true, &trim(&v));
+        assert_eq!(got, parse(true, &v));
+        let Got::Loaded(info, seasons, _) = got else {
+            panic!("expected a collection page");
+        };
+        assert!(info.collection && !info.series && !info.episode);
+        assert!(seasons.is_empty());
+        assert_eq!(info.overview, "A set of films");
+        assert_eq!(info.related.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["m1", "m2", "c1"]);
+        assert_eq!(info.related[0].key.as_deref(), Some("tmdbm7"));
+        assert_eq!(info.related[0].poster.as_deref(), Some("p1"));
+        let Got::Loaded(empty, _, _) = parse(true, &json!({"item": {"Type": "BoxSet"}})) else {
+            panic!("an older cached collection must not close the page");
+        };
+        assert!(empty.collection && empty.related.is_empty());
     }
 
     #[test]

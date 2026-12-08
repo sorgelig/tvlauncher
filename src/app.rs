@@ -243,6 +243,14 @@ struct Yt {
     res: Receiver<Option<Vec<Tile>>>,
 }
 
+enum DetailBack {
+    Title(String),
+    Collection {
+        tab: String,
+        page: Box<detail::Page>,
+    },
+}
+
 pub struct App {
     g: Rc<Gfx>,
     luna: Luna,
@@ -306,7 +314,7 @@ pub struct App {
     /// The page of a library title, over its tab.
     detail: Option<Box<detail::Page>>,
     /// The title pages a related title was opened from, for Back.
-    detail_back: Vec<String>,
+    detail_back: Vec<DetailBack>,
     /// Keep the Home title's backdrop independent of its row and the featured wallpaper.
     detail_watch_bg: Option<String>,
     /// The Home title played from this detail page, to restore focus when Back closes it.
@@ -1437,12 +1445,23 @@ impl App {
                 }
             }
             detail::Act::Open(id) => {
-                let from = self
-                    .detail_watch_key()
-                    .or_else(|| self.detail.as_ref().map(|d| d.id().to_string()));
-                self.go_to_page(&id);
-                if self.detail.as_ref().is_some_and(|d| d.id() == id) {
-                    self.detail_back.extend(from);
+                let member = self.detail.as_ref().and_then(|d| d.collection_member(&id));
+                if let Some((backend, title, pre, src)) = member {
+                    let page = self.detail.take().unwrap();
+                    let tab = self.tab.clone();
+                    self.go_to_page(&id);
+                    if self.detail.is_none() {
+                        self.show_detail_page(backend, title, pre, src);
+                    }
+                    self.detail_back.push(DetailBack::Collection { tab, page });
+                } else {
+                    let from = self
+                        .detail_watch_key()
+                        .or_else(|| self.detail.as_ref().map(|d| d.id().to_string()));
+                    self.go_to_page(&id);
+                    if self.detail.as_ref().is_some_and(|d| d.id() == id) {
+                        self.detail_back.extend(from.map(DetailBack::Title));
+                    }
                 }
             }
             detail::Act::Mark(id, played) => {
@@ -3579,13 +3598,26 @@ impl App {
                     }
                 } else if back {
                     match self.detail_back.pop() {
-                        Some(prev) if prev.starts_with("jf:") || prev.starts_with("plex:") => {
+                        Some(DetailBack::Collection { tab, mut page }) => {
+                            self.tab = tab;
+                            if let Some(lib) = self.libs.iter_mut().find(|l| l.pages.contains_key(&self.tab)) {
+                                if let Some(p) = lib.pages.get_mut(&self.tab) {
+                                    p.focus_id(page.id());
+                                }
+                                lib.asked.clear();
+                            }
+                            page.reload();
+                            self.detail = Some(page);
+                            self.detail_watch_bg = None;
+                            self.detail_played = None;
+                        }
+                        Some(DetailBack::Title(prev)) if prev.starts_with("jf:") || prev.starts_with("plex:") => {
                             self.tab.clear();
                             self.detail = None;
                             self.refocus(Some(prev.clone()), 0);
                             self.open_watch(&prev);
                         }
-                        Some(prev) => self.go_to_page(&prev),
+                        Some(DetailBack::Title(prev)) => self.go_to_page(&prev),
                         None => {
                             self.detail = None;
                             self.detail_watch_bg = None;
