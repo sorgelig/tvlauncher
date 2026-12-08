@@ -110,7 +110,7 @@ fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
                     if count == 0 {
                         continue;
                     }
-                    if !carry[..count].chunks_exact(188).all(|p| p[0] == 0x47) {
+                    if !carry[..count].as_chunks::<188>().0.iter().all(|p| p[0] == 0x47) {
                         let _ = child.kill();
                         let _ = child.wait();
                         return Err("The server did not send aligned MPEG-TS packets.".into());
