@@ -1435,6 +1435,7 @@ fn info_lines(
     };
     let codec = match video {
         crate::ts::Codec::H265 => "H.265",
+        crate::ts::Codec::Mpeg2 => "MPEG-2",
         crate::ts::Codec::Av1 => "AV1",
         crate::ts::Codec::Vp9 => "VP9",
         _ => "H.264",

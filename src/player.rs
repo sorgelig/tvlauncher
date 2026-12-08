@@ -941,6 +941,15 @@ mod tests {
     }
 
     #[test]
+    fn mpeg2_load_declares_mpeg2_not_avc() {
+        let p = payload("a", "w", Codec::Mpeg2, Some(Codec::Ac3));
+        let v: serde_json::Value = serde_json::from_str(&p).unwrap();
+        let o = &v["args"][0]["option"];
+        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["video"], "MPEG2");
+        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["audio"], "AC3");
+    }
+
+    #[test]
     fn payload_is_json_with_the_window_and_codecs() {
         let p = payload("com.webos.app.home", "_Window_Id_3", Codec::H264, Some(Codec::Aac));
         let v: serde_json::Value = serde_json::from_str(&p).unwrap();

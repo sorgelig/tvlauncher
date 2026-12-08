@@ -5,6 +5,8 @@
 pub enum Codec {
     H264,
     H265,
+    /// MPEG-2 video from a demuxed film file.
+    Mpeg2,
     /// Only from a film file, and only on a TV whose table lists the decoder (`ff::demux::tv_decodes`).
     Av1,
     Vp9,
@@ -22,6 +24,7 @@ impl Codec {
         match self {
             Codec::H264 => "H264",
             Codec::H265 => "H265",
+            Codec::Mpeg2 => "MPEG2",
             Codec::Av1 => "AV1",
             Codec::Vp9 => "VP9",
             Codec::Aac => "AAC",

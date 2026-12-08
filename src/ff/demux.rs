@@ -491,6 +491,9 @@ fn video_refusal_on(name: &str, profile: c_int, bits: c_int, has: fn(&str) -> bo
         "h264" => Some(format!("the TV does not decode H.264 profile {profile}")),
         "hevc" if matches!(profile, 1 | 2 | -99 | -1) => None,
         "hevc" => Some(format!("the TV does not decode H.265 profile {profile}")),
+        // MPEG-2 Main/Simple are long-standing LG file playback formats.
+        "mpeg2video" if matches!(profile, 4 | 5 | -99 | -1) && bits <= 8 => None,
+        "mpeg2video" => Some(format!("the TV does not decode MPEG-2 profile {profile} ({bits} bit)")),
         other => Some(format!("the TV does not decode {other} in a film file")),
     }
 }
@@ -549,6 +552,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
             AVMEDIA_TYPE_VIDEO if info.video.is_none() && (*cp).width > 0 => {
                 let codec = match name.as_str() {
                     "hevc" => Codec::H265,
+                    "mpeg2video" => Codec::Mpeg2,
                     "av1" => Codec::Av1,
                     "vp9" => Codec::Vp9,
                     _ => Codec::H264,
@@ -1187,6 +1191,17 @@ unsafe fn pts_ns(f: &Fns, pkt: *const AVPacket, st: *mut AVStream) -> Option<i64
 }
 
 /// Reads the file from `at_ns` and queues what it finds, until the queue is closed, the file ends or it fails.
+/// MPEG-2 pictures are already elementary stream data, not length-prefixed
+/// NAL units. A Matroska CodecPrivate can carry the sequence header separately.
+fn mpeg2_picture(data: &[u8], key: bool, extra: &[u8], out: &mut Vec<u8>) {
+    const SEQ: [u8; 4] = [0, 0, 1, 0xb3];
+    out.clear();
+    if key && extra.starts_with(&SEQ) && !data.windows(4).any(|w| w == SEQ) {
+        out.extend_from_slice(extra);
+    }
+    out.extend_from_slice(data);
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn run(
     f: &Fns,
@@ -1217,7 +1232,11 @@ unsafe fn run(
     } else {
         std::slice::from_raw_parts((*vcp).extradata, (*vcp).extradata_size as usize)
     };
-    let (param, nls) = parse_extradata(ed, hevc);
+    let (param, nls) = if matches!(video.codec, Codec::H264 | Codec::H265) {
+        parse_extradata(ed, hevc)
+    } else {
+        (vec![], 0)
+    };
     let av1_cfg = if video.codec == Codec::Av1 {
         super::av1::config(ed)
     } else {
@@ -1350,6 +1369,10 @@ unsafe fn run(
                 let key = match video.codec {
                     Codec::Av1 => {
                         super::av1::temporal_unit(data, container_key, &av1_cfg, &mut au_buf);
+                        container_key
+                    }
+                    Codec::Mpeg2 => {
+                        mpeg2_picture(data, container_key, ed, &mut au_buf);
                         container_key
                     }
                     Codec::Vp9 => {
@@ -1737,11 +1760,32 @@ mod tests {
         assert!(video_refusal_on("vp9", 2, 10, all).is_some());
         assert_eq!(video_refusal_on("av1", 0, 10, all), None);
         assert!(video_refusal_on("av1", 1, 8, all).is_some());
+        assert_eq!(video_refusal_on("mpeg2video", 4, 8, none), None);
+        assert_eq!(video_refusal_on("mpeg2video", 5, 8, none), None);
+        assert_eq!(video_refusal_on("mpeg2video", -99, 0, none), None);
+        assert!(video_refusal_on("mpeg2video", 0, 8, all).is_some());
+        assert!(video_refusal_on("mpeg2video", 4, 10, all).is_some());
         assert!(video_refusal_on("vc1", 0, 8, all).is_some());
         assert_eq!(vp9_frame_profile(0x82), Some(0));
         assert_eq!(vp9_frame_profile(0xA2), Some(1));
         assert_eq!(vp9_frame_profile(0x92), Some(2));
         assert_eq!(vp9_frame_profile(0x12), None, "no frame marker");
+    }
+
+    #[test]
+    fn mpeg2_pictures_keep_start_codes_and_restore_missing_sequence_header() {
+        let seq = [0, 0, 1, 0xb3, 0x2d, 0x02, 0x40];
+        let picture = [0, 0, 1, 0, 0x00, 0x08, 0x11];
+        let full = [seq.as_slice(), picture.as_slice()].concat();
+        let mut out = vec![];
+        mpeg2_picture(&picture, true, &seq, &mut out);
+        assert_eq!(out, full);
+        mpeg2_picture(&full, true, &seq, &mut out);
+        assert_eq!(out, full);
+        mpeg2_picture(&picture, false, &seq, &mut out);
+        assert_eq!(out, picture);
+        mpeg2_picture(&picture, true, &[1, 2, 3], &mut out);
+        assert_eq!(out, picture);
     }
 
     #[test]
