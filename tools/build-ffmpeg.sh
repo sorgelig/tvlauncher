@@ -58,7 +58,7 @@ esac
   --disable-network --disable-debug --enable-small --disable-everything --disable-autodetect \
   --enable-zlib \
   --enable-demuxer=matroska,mov,mpegts,h264,hevc \
-  --enable-parser=h264,hevc,aac,ac3,dvdsub,dvbsub,mlp,flac \
+  --enable-parser=h264,hevc,mpegvideo,aac,ac3,dvdsub,dvbsub,mlp,flac \
   --enable-decoder=pgssub,dvdsub,dvbsub,ass,srt,subrip,text,mov_text,webvtt \
   --enable-decoder=truehd,mlp,flac,alac,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_bluray,pcm_dvd \
   --enable-encoder=ac3,eac3 \

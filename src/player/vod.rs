@@ -126,7 +126,7 @@ fn hls_run(url: &str, skip_s: f64) -> Run {
                     audio: a,
                     dv: None,
                 }),
-                Msg::Streams(None, _) => out.push(Feed::End("The server sent no H.264 or H.265 picture.".into())),
+                Msg::Streams(None, _) => out.push(Feed::End("The server sent no supported video stream.".into())),
                 Msg::Au(a) => out.push(Feed::Au(a)),
                 Msg::End(e) => out.push(Feed::End(e)),
             };
@@ -144,6 +144,7 @@ impl Player {
     fn film(&mut self, g: &Gfx, it: &Item, countdown: bool, remember: Option<&Remember>) -> (i64, After) {
         let mut osd = Osd::new(g, it);
         let mode = film::direct_mode();
+        log(&format!("film: Direct Play mode {mode}"));
         let forced = |why: &str| format!("Direct Play is forced, and this file cannot be played as it is: {why}");
         let mut src = if mode == 1 {
             Source::Server("Direct Play is off in this profile")

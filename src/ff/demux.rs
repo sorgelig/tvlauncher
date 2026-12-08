@@ -107,7 +107,7 @@ impl Info {
     /// The track asked for is taken if the TV can play it, else the first it can.
     pub fn plan(&self, want: Option<i64>) -> Result<i32, String> {
         let Some(v) = &self.video else {
-            return Err("the file has no H.264 or H.265 picture".into());
+            return Err("the file has no recognized video track".into());
         };
         if let Some(r) = &v.refused {
             return Err(r.clone());

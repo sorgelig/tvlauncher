@@ -5,7 +5,7 @@
 pub enum Codec {
     H264,
     H265,
-    /// MPEG-2 video from a demuxed film file.
+    /// MPEG-2 video from a film file or MPEG-TS.
     Mpeg2,
     /// Only from a film file, and only on a TV whose table lists the decoder (`ff::demux::tv_decodes`).
     Av1,
@@ -224,6 +224,7 @@ fn pmt(s: &[u8]) -> (Stream, Stream) {
         let esl = usize::from(s[j + 3] & 0x0f) << 8 | usize::from(s[j + 4]);
         let desc = s.get(j + 5..(j + 5 + esl).min(end)).unwrap_or(&[]);
         let codec = match s[j] {
+            0x02 => Some(Codec::Mpeg2),
             0x1b => Some(Codec::H264),
             0x24 => Some(Codec::H265),
             0x0f => Some(Codec::Aac),
@@ -233,7 +234,7 @@ fn pmt(s: &[u8]) -> (Stream, Stream) {
             _ => None,
         };
         match codec {
-            Some(c @ (Codec::H264 | Codec::H265)) => video = video.or(Some((pid, c))),
+            Some(c @ (Codec::H264 | Codec::H265 | Codec::Mpeg2)) => video = video.or(Some((pid, c))),
             Some(c) => audio = audio.or(Some((pid, c))),
             None => {}
         }
@@ -270,8 +271,14 @@ fn pes_payload(b: &[u8]) -> Option<(Option<u64>, &[u8])> {
     Some((pts, b.get(9 + *b.get(8)? as usize..)?))
 }
 
-/// True when the picture can start decoding: an IDR or a parameter set (H.264), an IRAP or a VPS (H.265).
+/// True when the picture can start decoding: an IDR/parameter set, IRAP/VPS,
+/// or an MPEG-2 sequence header/I-picture.
 fn is_key(codec: Codec, d: &[u8]) -> bool {
+    if codec == Codec::Mpeg2 {
+        return d.windows(4).any(|w| w == [0, 0, 1, 0xb3])
+            || d.windows(6)
+                .any(|w| w[..4] == [0, 0, 1, 0] && (w[5] >> 3 & 7) == 1);
+    }
     d.windows(4).any(|w| {
         w[..3] == [0, 0, 1]
             && match codec {
@@ -422,6 +429,53 @@ mod tests {
             f.iter().map(|(b, t)| (b.len(), *t)).collect::<Vec<_>>(),
             [(17, 21_333_333), (27, 21_333_333)]
         );
+    }
+
+    #[test]
+    fn demuxes_mpeg2_and_ac3_from_a_remux() {
+        let mut ts = packets(0, &psi(0, &[0, 1, 0xe1, 0]));
+        ts.extend(packets(
+            0x100,
+            &psi(
+                2,
+                &[0xe1, 1, 0xf0, 0, 0x02, 0xe1, 1, 0xf0, 0, 0x81, 0xe1, 2, 0xf0, 0],
+            ),
+        ));
+        let p = [0, 0, 1, 0, 0, 0x10, 0x55];
+        let i = [0, 0, 1, 0xb3, 0x2d, 2, 0, 0, 1, 0, 0, 8, 0x55];
+        ts.extend(packets(0x101, &pes(0xe0, 9000, &p, false)));
+        ts.extend(packets(0x101, &pes(0xe0, 12000, &i, false)));
+        ts.extend(packets(0x101, &pes(0xe0, 15000, &p, false)));
+        ts.extend(packets(0x102, &pes(0xbd, 12900, &[0x0b, 0x77, 1], true)));
+        ts.extend(packets(0x101, &pes(0xe0, 18000, &p, false)));
+        let mut d = Demux::default();
+        let mut out = Vec::new();
+        d.push(&ts, &mut out);
+        assert!(matches!(
+            out[0],
+            Out::Streams {
+                video: Some(Codec::Mpeg2),
+                audio: Some(Codec::Ac3)
+            }
+        ));
+        let Out::Au(a) = &out[1] else {
+            panic!("no MPEG-2 picture")
+        };
+        assert!(a.video && a.key);
+        assert_eq!(a.pts_ns, 0);
+        assert_eq!(a.data, i);
+        assert!(matches!(&out[2], Out::Au(a) if !a.video && a.pts_ns == 10_000_000));
+        assert!(matches!(&out[3], Out::Au(a) if a.video && !a.key && a.data == p));
+    }
+
+    #[test]
+    fn finds_mpeg2_keyframes() {
+        assert!(is_key(Codec::Mpeg2, &[0, 0, 1, 0xb3]));
+        assert!(is_key(Codec::Mpeg2, &[0, 0, 1, 0, 0, 8]));
+        assert!(!is_key(Codec::Mpeg2, &[0, 0, 1, 0, 0, 16]));
+        assert!(!is_key(Codec::Mpeg2, &[0, 0, 1, 0, 0, 24]));
+        assert!(!is_key(Codec::Mpeg2, &[0, 0, 1, 0xb8]));
+        assert!(!is_key(Codec::Mpeg2, &[0, 0, 1, 0x65]));
     }
 
     #[test]
