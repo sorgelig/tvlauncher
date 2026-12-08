@@ -116,7 +116,15 @@ fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
                         return Err("The server did not send aligned MPEG-TS packets.".into());
                     }
                     let data = carry.drain(..count).collect();
-                    if tx.send(Msg::Au(Au { video: true, key: false, pts_ns: 0, data })).is_err() {
+                    if tx
+                        .send(Msg::Au(Au {
+                            video: true,
+                            key: false,
+                            pts_ns: 0,
+                            data,
+                        }))
+                        .is_err()
+                    {
                         let _ = child.kill();
                         let _ = child.wait();
                         return Ok(false);

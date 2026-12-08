@@ -316,8 +316,18 @@ impl Player {
             return self.vod_fail(g, osd, "The TV refused the TS container.", at);
         }
         foreground();
-        let mut src = Rect { x: 0, y: 0, w: 720, h: 480 };
-        let mut dst = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let mut src = Rect {
+            x: 0,
+            y: 0,
+            w: 720,
+            h: 480,
+        };
+        let mut dst = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
         let placed = unsafe { (self.place)(window.0.as_ptr(), &mut src, &mut dst) };
         log(&format!("TS probe: window placed ({placed})"));
         let began = Instant::now();
@@ -384,7 +394,17 @@ impl Player {
                 stage: "Testing native MPEG-TS playback",
                 full: true,
             });
-            vframe(g, osd, at / TICKS, false, None, Over { loading, ..Over::default() });
+            vframe(
+                g,
+                osd,
+                at / TICKS,
+                false,
+                None,
+                Over {
+                    loading,
+                    ..Over::default()
+                },
+            );
             std::thread::sleep(Duration::from_millis(10));
         };
         smp.retire();
@@ -550,7 +570,12 @@ impl Player {
             if matches!(&it.backend, Backend::Jellyfin(_)) {
                 return self.ts_probe(g, osd, it, start, choice.audio);
             }
-            return self.vod_fail(g, osd, "The MPEG-2 container experiment currently needs Jellyfin.", start);
+            return self.vod_fail(
+                g,
+                osd,
+                "The MPEG-2 container experiment currently needs Jellyfin.",
+                start,
+            );
         }
         let mut loading = None;
         let fetch = |sel: SubSel, save: bool| {
@@ -660,7 +685,12 @@ impl Player {
             if matches!(&it.backend, Backend::Jellyfin(_)) {
                 return self.ts_probe(g, osd, it, start, choice.audio);
             }
-            return self.vod_fail(g, osd, "The MPEG-2 container experiment currently needs Jellyfin.", start);
+            return self.vod_fail(
+                g,
+                osd,
+                "The MPEG-2 container experiment currently needs Jellyfin.",
+                start,
+            );
         }
         log(&format!("film: video {video:?}, audio {audio:?}, dolby vision {dv:?}"));
         *ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
