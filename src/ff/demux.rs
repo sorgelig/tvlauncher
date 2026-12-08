@@ -1194,6 +1194,87 @@ unsafe fn pts_ns(f: &Fns, pkt: *const AVPacket, st: *mut AVStream) -> Option<i64
     (t != AV_NOPTS_VALUE).then(|| (f.av_rescale_q)(t, stream_time_base(st), NS_TB))
 }
 
+// AVI may interleave hundreds of milliseconds of audio before the first
+// video keyframe. Keep a bounded packet queue until we know the common
+// presentation origin, rather than dropping this audio by file order.
+struct AudioPreroll<'a> {
+    f: &'a Fns,
+    packets: VecDeque<(*mut AVPacket, i64, usize)>,
+    bytes: usize,
+}
+
+impl<'a> AudioPreroll<'a> {
+    fn new(f: &'a Fns) -> Self {
+        Self {
+            f,
+            packets: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    unsafe fn push(&mut self, pkt: *const AVPacket, pts: i64) -> Result<(), String> {
+        let n = (*pkt).size.max(0) as usize;
+        // Audio only; comfortably covers typical 0.5 s AVI preload,
+        // but bounds pathological files or long gaps before a keyframe.
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        const MAX_PACKETS: usize = 1024;
+        if n == 0 || n > MAX_BYTES {
+            return Ok(());
+        }
+        while self.bytes + n > MAX_BYTES || self.packets.len() >= MAX_PACKETS {
+            if let Some((mut p, _, size)) = self.packets.pop_front() {
+                (self.f.av_packet_free)(&mut p);
+                self.bytes -= size;
+            }
+        }
+        let p = (self.f.av_packet_clone)(pkt);
+        if p.is_null() {
+            return Err("Audio preload packet allocation failed".into());
+        }
+        self.packets.push_back((p, pts, n));
+        self.bytes += n;
+        Ok(())
+    }
+
+    unsafe fn drain(&mut self, m: &mut tsmux::Mux<'_>, tb: AVRational, base: i64) -> Result<u32, String> {
+        let mut count = 0;
+        let mut first = None;
+        let mut last = 0;
+        while let Some((mut p, pts, n)) = self.packets.pop_front() {
+            self.bytes -= n;
+            // The keyframe sets the playback origin, not AVI file order.
+            let result = if pts >= base - 40_000_000 {
+                first.get_or_insert(pts);
+                last = pts;
+                count += 1;
+                m.packet(p, tb, 1, base, &[])
+            } else {
+                Ok(())
+            };
+            (self.f.av_packet_free)(&mut p);
+            result?;
+        }
+        if let Some(first) = first {
+            log(&format!(
+                "ff: preserved {count} pre-key audio packets, {}..{} ms relative to video",
+                (first - base) / 1_000_000,
+                (last - base) / 1_000_000
+            ));
+        }
+        Ok(count)
+    }
+}
+
+impl Drop for AudioPreroll<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            while let Some((mut p, _, _)) = self.packets.pop_front() {
+                (self.f.av_packet_free)(&mut p);
+            }
+        }
+    }
+}
+
 /// Reads the file from `at_ns` and queues what it finds, until the queue is closed, the file ends or it fails.
 /// MPEG-2 pictures are already elementary stream data, not length-prefixed
 /// NAL units. A Matroska CodecPrivate can carry the sequence header separately.
@@ -1377,6 +1458,7 @@ unsafe fn run(
         })
     });
     let mut base: Option<i64> = None;
+    let mut audio_preroll = AudioPreroll::new(f);
     let mut au_buf: Vec<u8> = Vec::new();
     let mut converted: Vec<(i64, Vec<u8>)> = vec![];
     let (mut videos, mut audios, mut subs_n) = (0u32, 0u32, 0u32);
@@ -1424,7 +1506,13 @@ unsafe fn run(
         };
         let pts = pts_ns(f, pkt, st);
         let mut alive = true;
-        if si == vstream && local_ts {
+        if mp4 && si as i32 == audio && base.is_none() {
+            if let Some(pts) = pts {
+                if let Err(e) = audio_preroll.push(pkt, pts) {
+                    break Err(e);
+                }
+            }
+        } else if si == vstream && local_ts {
             if let Some(pts) = pts {
                 let key = (*pkt).flags & AV_PKT_FLAG_KEY != 0;
                 if base.is_none() && key {
@@ -1447,7 +1535,13 @@ unsafe fn run(
                             "ff: local fragmented MP4 remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
                         ));
                         match tsmux::Mux::open(f, st, streams[audio as usize], true, packed) {
-                            Ok(m) => mux = Some(m),
+                            Ok(mut m) => {
+                                match audio_preroll.drain(&mut m, stream_time_base(streams[audio as usize]), b) {
+                                    Ok(n) => audios += n,
+                                    Err(e) => break Err(e),
+                                }
+                                mux = Some(m);
+                            }
                             Err(e) => break Err(e),
                         }
                     }

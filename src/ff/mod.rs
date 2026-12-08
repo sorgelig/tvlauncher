@@ -266,6 +266,7 @@ table! {
     fn av_bsf_free(*mut *mut AVBSFContext);
     fn av_new_packet(*mut AVPacket, c_int) -> c_int;
     fn av_packet_alloc() -> *mut AVPacket;
+    fn av_packet_clone(*const AVPacket) -> *mut AVPacket;
     fn av_packet_free(*mut *mut AVPacket);
     fn av_packet_unref(*mut AVPacket);
     fn avcodec_get_name(c_int) -> *const c_char;
