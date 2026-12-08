@@ -117,7 +117,11 @@ jobs:
 
       - name: Package
         run: |
-          make release NIGHTLY="$NIGHTLY"
+          if [ -n "$TAG" ]; then
+            make release NIGHTLY="$NIGHTLY"
+          else
+            make native-ipk NIGHTLY="$NIGHTLY"
+          fi
           python3 tools/check-native-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.23_arm.ipk
           # the precompiled std would emit an ARMv6 barrier that is SIGILL on the TV
           n=$(~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-objdump -d target/arm-unknown-linux-gnueabi/release/tvlauncher | grep -c p15 || true)
@@ -129,24 +133,6 @@ jobs:
           path: dist/org.sorgelig.tvlauncher.home_*_arm.ipk
           if-no-files-found: error
           archive: false
-
-      - name: Upload legacy distribution
-        uses: actions/upload-artifact@v4
-        with:
-          name: tvlauncher-webos-arm
-          if-no-files-found: error
-          path: |
-            dist/*.tar.gz*
-            dist/org.sorgelig.tvlauncher_*_all.ipk
-
-      # Keep corresponding library sources available without bloating the installable download.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tvlauncher-library-sources
-          if-no-files-found: error
-          path: |
-            dist/ffmpeg-*.tar.xz
-            dist/libass-sources.tar.xz
 
       - name: Publish the release
         if: env.TAG != ''
