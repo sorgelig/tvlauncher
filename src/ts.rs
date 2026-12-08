@@ -24,7 +24,7 @@ impl Codec {
         match self {
             Codec::H264 => "H264",
             Codec::H265 => "H265",
-            Codec::Mpeg2 => "MPEG",
+            Codec::Mpeg2 => "MPEG2",
             Codec::Av1 => "AV1",
             Codec::Vp9 => "VP9",
             Codec::Aac => "AAC",

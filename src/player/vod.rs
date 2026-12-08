@@ -76,6 +76,7 @@ struct Start<'a> {
 
 /// How long the card counts down before the next episode starts.
 const UP_SECS: i64 = 10;
+const MPEG_TS_PROBE: &str = "Experimental MPEG-2 container playback";
 
 fn preroll_ready([audio, video]: [i64; 2], has_audio: bool, fed_video: bool, at_limit: bool) -> bool {
     (video >= 700_000_000 && (!has_audio || audio >= 300_000_000)) || (fed_video && at_limit)
@@ -296,6 +297,104 @@ impl Player {
         }
     }
 
+    /// A bounded proof of concept: feed an unmodified server TS container to Starfish.
+    /// Do not change the resume point, or claim support for seek/subtitles until the TV proves it can play.
+    fn ts_probe(&self, g: &Gfx, osd: &mut Osd, it: &Item, at: i64, audio: Option<i64>) -> Vod {
+        let (url, skip) = film::hls_url(it, at, audio);
+        let url = url.replace("&VideoCodec=h264,hevc", "&VideoCodec=mpeg2video");
+        let reader = read_mode(&url, skip as f64 / TICKS as f64, true);
+        let window = match self.window() {
+            Ok(w) => w,
+            Err(e) => return self.vod_fail(g, osd, &e, at),
+        };
+        *ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let smp = &self.smp.fresh();
+        let p = cstr(&payload_ts(APP, &window.0.to_string_lossy()));
+        log(&format!("TS probe: Load {}", p.to_string_lossy()));
+        if unsafe { (smp.load)(smp.obj, p.as_ptr(), on_event) } & 0xff == 0 {
+            smp.retire();
+            return self.vod_fail(g, osd, "The TV refused the TS container.", at);
+        }
+        foreground();
+        let mut src = Rect { x: 0, y: 0, w: 720, h: 480 };
+        let mut dst = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let placed = unsafe { (self.place)(window.0.as_ptr(), &mut src, &mut dst) };
+        log(&format!("TS probe: window placed ({placed})"));
+        let began = Instant::now();
+        let mut playing = None::<Instant>;
+        let mut pending = None::<Au>;
+        let mut bytes = 0usize;
+        let mut refused = 0;
+        let mut last_report = Instant::now();
+        let result = loop {
+            if matches!(fkey(), Some(Fk::Back | Fk::Stop)) {
+                break Ok(());
+            }
+            if let Some(e) = ERROR.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                break Err(e);
+            }
+            if playing.is_some_and(|t| t.elapsed() >= Duration::from_secs(30)) {
+                break Ok(());
+            }
+            let loaded = unsafe { (smp.loaded)(smp.obj) } & 0xff != 0;
+            if loaded && playing.is_none() && bytes > 0 {
+                let ok = unsafe { (smp.play)(smp.obj) } & 0xff;
+                log(&format!("TS probe: Play {ok}, after {bytes} bytes"));
+                if ok == 0 {
+                    break Err("The TV refused to play the TS container.".into());
+                }
+                playing = Some(Instant::now());
+                osd.finish_opening();
+                osd.say(g, None);
+            }
+            if playing.is_none() && began.elapsed() > Duration::from_secs(25) {
+                break Err("TS container initialization timed out.".into());
+            }
+            if pending.is_none() {
+                match reader.rx.try_recv() {
+                    Ok(Msg::Au(a)) => pending = Some(a),
+                    Ok(Msg::End(e)) => break Err(e),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err("The TS reader stopped.".into()),
+                    _ => {}
+                }
+            }
+            if let Some(a) = &pending {
+                match smp.feed_data(&a.data, 0, 0) {
+                    Fed::Ok => {
+                        bytes += a.data.len();
+                        pending = None;
+                    }
+                    Fed::Full => {}
+                    Fed::Refused(e) => {
+                        refused += 1;
+                        if refused <= 5 {
+                            log(&format!("TS probe: Feed refused {e:?}, loaded={loaded}"));
+                        }
+                        if loaded && refused > 50 {
+                            break Err(format!("The TV rejected TS container data: {e}"));
+                        }
+                    }
+                }
+            }
+            if last_report.elapsed() >= Duration::from_secs(5) {
+                log(&format!("TS probe: {bytes} bytes accepted, loaded={loaded}"));
+                last_report = Instant::now();
+            }
+            let loading = playing.is_none().then_some(Loading {
+                stage: "Testing native MPEG-TS playback",
+                full: true,
+            });
+            vframe(g, osd, at / TICKS, false, None, Over { loading, ..Over::default() });
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        smp.retire();
+        log(&format!("TS probe: finished after {bytes} bytes, {result:?}"));
+        match result {
+            Ok(()) => Vod::Exit(at, false),
+            Err(e) => self.vod_fail(g, osd, &e, at),
+        }
+    }
+
     /// The tracks the viewer can choose from.
     fn tracks(&self, it: &Item, src: &Source) -> Tracks {
         match src {
@@ -442,6 +541,17 @@ impl Player {
                 choice.second.map(|s| s.index)
             ));
         }
+        if let Source::File(d) = src {
+            if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2) {
+                return Vod::Server(start, MPEG_TS_PROBE, "MPEG-2 needs a native container pipeline".into());
+            }
+        }
+        if matches!(src, Source::Server(MPEG_TS_PROBE)) {
+            if matches!(&it.backend, Backend::Jellyfin(_)) {
+                return self.ts_probe(g, osd, it, start, choice.audio);
+            }
+            return self.vod_fail(g, osd, "The MPEG-2 container experiment currently needs Jellyfin.", start);
+        }
         let mut loading = None;
         let fetch = |sel: SubSel, save: bool| {
             let (tx, rx) = channel::<Subtitles>();
@@ -545,6 +655,13 @@ impl Player {
                 },
             );
         };
+        if video == Codec::Mpeg2 {
+            drop(run);
+            if matches!(&it.backend, Backend::Jellyfin(_)) {
+                return self.ts_probe(g, osd, it, start, choice.audio);
+            }
+            return self.vod_fail(g, osd, "The MPEG-2 container experiment currently needs Jellyfin.", start);
+        }
         log(&format!("film: video {video:?}, audio {audio:?}, dolby vision {dv:?}"));
         *ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let window = match self.window() {

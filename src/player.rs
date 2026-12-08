@@ -64,7 +64,12 @@ impl Drop for Reader {
 /// Reads `url` on a thread: one MPEG-TS stream, or the segments of an HLS one in turn, through one demuxer.
 /// The bounded channel holds the stream back while the pipeline is full.
 fn read(url: &str, skip_s: f64) -> Reader {
-    let (tx, rx) = sync_channel(256);
+    read_mode(url, skip_s, false)
+}
+
+/// The experimental container pipeline needs the original TS packets, not elementary streams.
+fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
+    let (tx, rx) = sync_channel(if container { 16 } else { 256 });
     let curl = Arc::new(Curl::default());
     let (url, shared) = (url.to_string(), curl.clone());
     std::thread::spawn(move || {
@@ -80,6 +85,7 @@ fn read(url: &str, skip_s: f64) -> Reader {
             }
             let mut stdout = child.stdout.take().ok_or("curl: no stdout")?;
             let (mut buf, mut out) = (vec![0; 64 * 1024], Vec::new());
+            let mut carry = Vec::new();
             loop {
                 let n = stdout.read(&mut buf).map_err(|e| e.to_string())?;
                 if n == 0 {
@@ -90,11 +96,32 @@ fn read(url: &str, skip_s: f64) -> Reader {
                     let _ = child.wait();
                     let err = err.trim().trim_start_matches("curl: ");
                     let stopped = shared.stop.load(Ordering::SeqCst);
-                    return if err.is_empty() || stopped {
+                    return if container && !carry.is_empty() && !stopped {
+                        Err("The MPEG-TS segment ended with an incomplete packet.".into())
+                    } else if err.is_empty() || stopped {
                         Ok(!stopped)
                     } else {
                         Err(err.to_string())
                     };
+                }
+                if container {
+                    carry.extend_from_slice(&buf[..n]);
+                    let count = carry.len() / 188 * 188;
+                    if count == 0 {
+                        continue;
+                    }
+                    if !carry[..count].chunks_exact(188).all(|p| p[0] == 0x47) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("The server did not send aligned MPEG-TS packets.".into());
+                    }
+                    let data = carry.drain(..count).collect();
+                    if tx.send(Msg::Au(Au { video: true, key: false, pts_ns: 0, data })).is_err() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(false);
+                    }
+                    continue;
                 }
                 demux.push(&buf[..n], &mut out);
                 for o in out.drain(..) {
@@ -373,12 +400,16 @@ impl Smp {
     }
 
     fn feed(&self, au: &Au) -> Fed {
+        self.feed_data(&au.data, au.pts_ns, if au.video { 1 } else { 2 })
+    }
+
+    fn feed_data(&self, data: &[u8], pts_ns: i64, channel: u8) -> Fed {
         let j = cstr(&format!(
             r#"{{"bufferAddr":"{:p}","bufferSize":{},"pts":{},"esData":{}}}"#,
-            au.data.as_ptr(),
-            au.data.len(),
-            au.pts_ns,
-            if au.video { 1 } else { 2 }
+            data.as_ptr(),
+            data.len(),
+            pts_ns,
+            channel
         ));
         // A libstdc++ std::string: data pointer, length, then a 16-byte inline buffer that short replies use.
         let mut ret = [0usize; 8];
@@ -462,6 +493,13 @@ fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, siz
             ""
         },
     )
+}
+
+/// TS includes its own timestamps and is fed on channel zero, not the two RAW ES lanes.
+fn payload_ts(app: &str, window: &str) -> String {
+    payload(app, window, Codec::Mpeg2, Some(Codec::Ac3))
+        .replace(r#""format":"RAW""#, r#""format":"TS""#)
+        .replace(r#""seperatedPTS":true"#, r#""seperatedPTS":false"#)
 }
 
 enum Key {
@@ -954,7 +992,7 @@ mod tests {
         let p = payload_dv("a", "w", Codec::Mpeg2, Some(Codec::Ac3), None, Some((720, 480)));
         let v: serde_json::Value = serde_json::from_str(&p).unwrap();
         let o = &v["args"][0]["option"];
-        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["video"], "MPEG");
+        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["video"], "MPEG2");
         assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["audio"], "AC3");
         assert_eq!(o["adaptiveStreaming"]["maxFrameRate"], 30);
         assert_eq!(o["adaptiveStreaming"]["maxHeight"], 1088);
@@ -965,6 +1003,15 @@ mod tests {
         let o = &v["args"][0]["option"];
         assert_eq!(o["adaptiveStreaming"]["maxFrameRate"], 30);
         assert!(o["externalStreamingInfo"]["contents"]["esInfo"]["videoWidth"].is_null());
+    }
+
+    #[test]
+    fn ts_probe_declares_a_container() {
+        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w")).unwrap();
+        let c = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
+        assert_eq!(c["format"], "TS");
+        assert_eq!(c["codec"]["video"], "MPEG2");
+        assert_eq!(c["esInfo"]["seperatedPTS"], false);
     }
 
     #[test]
