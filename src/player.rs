@@ -79,7 +79,7 @@ fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
         let mut announced = false;
         // Reads one address to its end: Ok(false) once nobody listens any more.
         let mut pump = |url: &str, base: Option<i64>| -> Result<bool, String> {
-            if container && let Some(base) = base && tx.send(Msg::Base(base)).is_err() {
+            if container && base.is_some_and(|b| tx.send(Msg::Base(b)).is_err()) {
                 return Ok(false);
             }
             let mut child = curl_stream(url).map_err(|e| format!("curl: {e}"))?;

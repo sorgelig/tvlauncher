@@ -213,8 +213,10 @@ impl Player {
                     log(&format!("film: the server converts it from here: {why}"));
                     src = Source::Server(reason);
                     events[0].clear();
-                    events[1].clear();
-                    choice.init = false;
+                    if reason == MPEG_TS {
+                        events[1].clear();
+                        choice.second = choice.second.filter(|s| s.server);
+                    }
                     (choice.sub, at, fresh) = (choice.sub.filter(|s| s.server), t, true);
                 }
                 Vod::Exit(pos, true) => break (pos, After::Finished),
@@ -456,8 +458,13 @@ impl Player {
             ));
         }
         let container = matches!(src, Source::Server(MPEG_TS));
-        if direct && let Source::File(d) = src && d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2) {
-            return Vod::Server(start, MPEG_TS, "MPEG-2 needs a native container remux".into());
+        if matches!(src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2)) {
+            let reason = if matches!(&it.backend, Backend::Jellyfin(_)) {
+                MPEG_TS
+            } else {
+                "MPEG-2 needs server conversion"
+            };
+            return Vod::Server(start, reason, "MPEG-2 needs a native container remux".into());
         }
         let mut loading = None;
         let fetch = |sel: SubSel, save: bool| {
@@ -610,6 +617,22 @@ impl Player {
             return self.or_server(g, osd, direct, "The TV's player refused the video.", start);
         }
         foreground();
+        if container {
+            let mut src = Rect {
+                x: 0,
+                y: 0,
+                w: 720,
+                h: 480,
+            };
+            let mut dst = Rect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+            };
+            let rv = unsafe { (self.place)(window.0.as_ptr(), &mut src, &mut dst) };
+            log(&format!("film: TS window placed ({rv})"));
+        }
         let t = Instant::now();
         let mut pending = None::<Au>;
         let mut preloaded = None::<i64>;
@@ -1245,7 +1268,7 @@ impl Player {
             // A packet past the read-ahead cap can sit in front of the video needed for preroll.
             let at_limit = eof || pending.as_ref().is_some_and(|au| au.pts_ns > AHEAD_NS);
             let enough = if container {
-                fed_video && (last[1] >= 300_000_000 || at_limit)
+                fed_video
             } else {
                 preroll_ready(last, audio.is_some(), fed_video, at_limit)
             };
