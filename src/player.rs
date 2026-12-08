@@ -1056,8 +1056,7 @@ mod tests {
 
     #[test]
     fn mpeg4_ts_declares_mp3() {
-        let v: serde_json::Value =
-            serde_json::from_str(&payload_ts("a", "w", Codec::Mpeg4, Some(Codec::Mp3))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w", Codec::Mpeg4, Some(Codec::Mp3))).unwrap();
         let c = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
         assert_eq!(c["format"], "TS");
         assert_eq!(c["codec"]["video"], "MPEG4");

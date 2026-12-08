@@ -595,7 +595,11 @@ impl Player {
         if video == Codec::Mpeg4 && !container {
             drop(run);
             if matches!(&it.backend, Backend::Jellyfin(_)) && !matches!(src, Source::Server(MPEG4_CONVERT)) {
-                return Vod::Server(start, MPEG4_CONVERT, "The server copied MPEG-4 instead of converting it.".into());
+                return Vod::Server(
+                    start,
+                    MPEG4_CONVERT,
+                    "The server copied MPEG-4 instead of converting it.".into(),
+                );
             }
             return self.vod_fail(g, osd, "The server did not convert MPEG-4 to H.264.", start);
         }
