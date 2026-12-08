@@ -72,7 +72,11 @@ impl Timestamps {
             out_dts = out_dts.max(last.saturating_add(1));
         }
         // FFmpeg also requires PTS >= DTS, but PTS itself need not increase in decode order.
-        let out_pts = if pts == AV_NOPTS_VALUE { out_dts } else { pts.max(out_dts) };
+        let out_pts = if pts == AV_NOPTS_VALUE {
+            out_dts
+        } else {
+            pts.max(out_dts)
+        };
         if (out_pts, out_dts) != (pts, dts) {
             self.corrections += 1;
         }
