@@ -1312,13 +1312,15 @@ unsafe fn run(
         }
     }
 
-    let mut mux = if local_ts {
-        let mp4 = video.codec == Codec::Mpeg4;
-        let format = if mp4 { "fragmented MP4" } else { "MPEG-TS" };
+    let mp4 = video.codec == Codec::Mpeg4;
+    let mut repair: Option<super::packed_mpeg4::Repair<'_>> = None;
+    // MPEG-4 waits for the first key packet, as some AVI files only carry the
+    // packed flag there, not in codec extradata. MPEG-2 stays on its usual path.
+    let mut mux = if local_ts && !mp4 {
         log(&format!(
-            "ff: local {format} remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
+            "ff: local MPEG-TS remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
         ));
-        Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize], mp4)?)
+        Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize], false, false)?)
     } else {
         None
     };
@@ -1383,6 +1385,11 @@ unsafe fn run(
             }
             break if r == AVERROR_EOF {
                 if let Some(m) = mux.as_mut() {
+                    if let (Some(r), Some(b)) = (repair.as_mut(), base) {
+                        if let Err(e) = r.finish(m, b) {
+                            break 'read Err(e);
+                        }
+                    }
                     if let Err(e) = m.finish() {
                         break 'read Err(e);
                     }
@@ -1419,12 +1426,37 @@ unsafe fn run(
                     alive = q.push(Feed::Base(pts));
                 }
                 if let Some(b) = base.filter(|b| alive && pts >= *b && !data.is_empty()) {
-                    let prefix = if key && needs_sequence_header(video.codec, ed, data) {
-                        ed
+                    if mux.is_none() {
+                        let packed = super::packed_mpeg4::packed_tag(ed)
+                            || super::packed_mpeg4::packed_tag(data)
+                            || super::packed_mpeg4::multiple_vops(data);
+                        if packed {
+                            match super::packed_mpeg4::Repair::open(f, vcp, stream_time_base(st)) {
+                                Ok(r) => repair = Some(r),
+                                Err(e) => break Err(e),
+                            }
+                            log("ff: MPEG-4 packed bitstream repair active");
+                        }
+                        log(&format!(
+                            "ff: local fragmented MP4 remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
+                        ));
+                        match tsmux::Mux::open(f, st, streams[audio as usize], true, packed) {
+                            Ok(m) => mux = Some(m),
+                            Err(e) => break Err(e),
+                        }
+                    }
+                    let m = mux.as_mut().unwrap();
+                    let result = if let Some(r) = repair.as_mut() {
+                        r.push(pkt, m, b)
                     } else {
-                        &[]
+                        let prefix = if key && needs_sequence_header(video.codec, ed, data) {
+                            ed
+                        } else {
+                            &[]
+                        };
+                        m.packet(pkt, stream_time_base(st), 0, b, prefix)
                     };
-                    if let Err(e) = mux.as_mut().unwrap().packet(pkt, stream_time_base(st), 0, b, prefix) {
+                    if let Err(e) = result {
                         break Err(e);
                     }
                     videos += 1;

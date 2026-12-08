@@ -17,6 +17,7 @@ pub mod dolby;
 pub mod lossless;
 pub mod range;
 mod tsmux;
+mod packed_mpeg4;
 
 pub enum AVInputFormat {}
 pub enum AVIOContext {}
@@ -105,6 +106,18 @@ pub struct AVCodecParameters {
     pub trailing_padding: c_int,
     pub seek_preroll: c_int,
     pub alpha_mode: c_int,
+}
+
+// Public AVBSFContext layout from libavcodec/bsf.h.
+#[repr(C)]
+pub struct AVBSFContext {
+    _class: *const AVClass,
+    _filter: *const c_void,
+    _priv_data: *mut c_void,
+    par_in: *mut AVCodecParameters,
+    par_out: *mut AVCodecParameters,
+    time_base_in: AVRational,
+    time_base_out: AVRational,
 }
 
 /// Only as far as `streams`: what follows moves between majors.
@@ -245,6 +258,13 @@ table! {
         Option<extern "C" fn(*mut c_void, *mut u8, c_int) -> c_int>,
         Option<extern "C" fn(*mut c_void, i64, c_int) -> i64>
     ) -> *mut AVIOContext;
+    fn av_bsf_get_by_name(*const c_char) -> *const c_void;
+    fn av_bsf_alloc(*const c_void, *mut *mut AVBSFContext) -> c_int;
+    fn av_bsf_init(*mut AVBSFContext) -> c_int;
+    fn av_bsf_send_packet(*mut AVBSFContext, *mut AVPacket) -> c_int;
+    fn av_bsf_receive_packet(*mut AVBSFContext, *mut AVPacket) -> c_int;
+    fn av_bsf_free(*mut *mut AVBSFContext);
+    fn av_new_packet(*mut AVPacket, c_int) -> c_int;
     fn av_packet_alloc() -> *mut AVPacket;
     fn av_packet_free(*mut *mut AVPacket);
     fn av_packet_unref(*mut AVPacket);

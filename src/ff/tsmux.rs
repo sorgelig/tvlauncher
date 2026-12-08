@@ -95,7 +95,13 @@ fn check(r: c_int, what: &str) -> Result<(), String> {
 }
 
 impl<'a> Mux<'a> {
-    pub unsafe fn open(f: &'a Fns, video: *mut AVStream, audio: *mut AVStream, mp4: bool) -> Result<Self, String> {
+    pub unsafe fn open(
+        f: &'a Fns,
+        video: *mut AVStream,
+        audio: *mut AVStream,
+        mp4: bool,
+        packed: bool,
+    ) -> Result<Self, String> {
         let mut m = Self {
             f,
             fmt: null_mut(),
@@ -128,6 +134,9 @@ impl<'a> Mux<'a> {
             )?;
             // Let the output muxer choose its own codec tags (XVID becomes mp4v).
             (*cp).codec_tag = 0;
+            if packed && lane == 0 {
+                super::packed_mpeg4::clean_extra(cp);
+            }
             if mp4 && lane == 1 && codec_name(f, (*cp).codec_id) == "mp3" && (*cp).frame_size == 0 {
                 (*cp).frame_size = if (*cp).sample_rate >= 32_000 { 1152 } else { 576 };
             }
