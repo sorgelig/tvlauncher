@@ -466,7 +466,7 @@ impl Player {
         let container = local_ts || matches!(src, Source::Server(MPEG_TS));
         if local_ts {
             log(&format!(
-                "film: local MPEG-TS, audio index {:?}, start {} s",
+                "film: local container remux, audio index {:?}, start {} s",
                 choice.audio,
                 start / TICKS
             ));
@@ -624,12 +624,12 @@ impl Player {
         };
         log(&format!("film: decoder source size {size:?}"));
         let p = cstr(&if container {
-            payload_ts(APP, &window.0.to_string_lossy(), video, audio)
+            payload_container(APP, &window.0.to_string_lossy(), video, audio)
         } else {
             payload_dv(APP, &window.0.to_string_lossy(), video, audio, profile, size)
         });
         if container {
-            log(&format!("film: TS container Load {}", p.to_string_lossy()));
+            log(&format!("film: container Load {}", p.to_string_lossy()));
             let (w, h) = size.unwrap_or((720, 480));
             SIZE.store((w as u32) << 16 | h as u32, Ordering::SeqCst);
         }

@@ -1,4 +1,4 @@
-//! In-memory, two-stream MPEG-TS output for LG's container feed.
+//! In-memory, two-stream MPEG-TS or fragmented MP4 output for LG's container feed.
 //! FFmpeg does the muxing; original compressed packets are never decoded here.
 use super::*;
 use crate::ts::{Au, TransportClock};
@@ -40,6 +40,7 @@ pub struct Mux<'a> {
     last_ns: i64,
     latest_pts: i64,
     timestamps: [Timestamps; 2],
+    mp4: bool,
 }
 
 // The muxer requires strictly increasing DTS for each stream. MKV MPEG-2 can
@@ -94,7 +95,7 @@ fn check(r: c_int, what: &str) -> Result<(), String> {
 }
 
 impl<'a> Mux<'a> {
-    pub unsafe fn open(f: &'a Fns, video: *mut AVStream, audio: *mut AVStream) -> Result<Self, String> {
+    pub unsafe fn open(f: &'a Fns, video: *mut AVStream, audio: *mut AVStream, mp4: bool) -> Result<Self, String> {
         let mut m = Self {
             f,
             fmt: null_mut(),
@@ -105,9 +106,11 @@ impl<'a> Mux<'a> {
             last_ns: 0,
             latest_pts: 0,
             timestamps: [Timestamps::default(), Timestamps::default()],
+            mp4,
         };
+        let format = if mp4 { c"mp4" } else { c"mpegts" };
         check(
-            (f.avformat_alloc_output_context2)(&mut m.fmt, null(), c"mpegts".as_ptr(), null()),
+            (f.avformat_alloc_output_context2)(&mut m.fmt, null(), format.as_ptr(), null()),
             "output allocation",
         )?;
         if m.fmt.is_null() {
@@ -123,8 +126,11 @@ impl<'a> Mux<'a> {
                 (f.avcodec_parameters_copy)(cp, stream_codecpar(input)),
                 "codec parameter copy",
             )?;
-            // Container-specific codec tags from MKV/MP4 do not belong in TS.
+            // Let the output muxer choose its own codec tags (XVID becomes mp4v).
             (*cp).codec_tag = 0;
+            if mp4 && lane == 1 && codec_name(f, (*cp).codec_id) == "mp3" && (*cp).frame_size == 0 {
+                (*cp).frame_size = if (*cp).sample_rate >= 32_000 { 1152 } else { 576 };
+            }
             set_stream_time_base(st, stream_time_base(input));
             m.streams[lane] = st;
         }
@@ -147,6 +153,22 @@ impl<'a> Mux<'a> {
             return Err("MPEG-TS I/O context allocation failed".into());
         }
         (*m.fmt).pb = m.io;
+        if mp4 {
+            let priv_data = (*m.fmt).priv_data;
+            check(
+                (f.av_opt_set)(
+                    priv_data,
+                    c"movflags".as_ptr(),
+                    c"delay_moov+default_base_moof+frag_keyframe+skip_trailer".as_ptr(),
+                    0,
+                ),
+                "fragment flags",
+            )?;
+            check(
+                (f.av_opt_set)(priv_data, c"frag_duration".as_ptr(), c"500000".as_ptr(), 0),
+                "fragment duration",
+            )?;
+        }
         check((f.avformat_write_header)(m.fmt, null_mut()), "header")?;
         Ok(m)
     }
@@ -173,10 +195,12 @@ impl<'a> Mux<'a> {
         }
         let pts = (*pkt).pts;
         let dts = (*pkt).dts;
-        if pts != AV_NOPTS_VALUE {
-            self.latest_pts = self.latest_pts.max((f.av_rescale_q)(pts, tb, NS_TB) - base_ns);
+        let time = if pts != AV_NOPTS_VALUE { pts } else { dts };
+        if time != AV_NOPTS_VALUE {
+            self.latest_pts = self.latest_pts.max((f.av_rescale_q)(time, tb, NS_TB) - base_ns);
         }
-        let offset = (f.av_rescale_q)(base_ns - 1_000_000_000, NS_TB, tb);
+        let lead = if self.mp4 { 0 } else { 1_000_000_000 };
+        let offset = (f.av_rescale_q)(base_ns - lead, NS_TB, tb);
         if pts != AV_NOPTS_VALUE {
             (*pkt).pts = pts - offset;
         }
@@ -201,17 +225,23 @@ impl<'a> Mux<'a> {
         Ok(())
     }
 
-    /// Bounded chunks of whole TS packets, timed by the PCR that FFmpeg generated.
+    /// Whole TS packets timed by PCR, or fragmented MP4 timed by the input timeline.
     pub fn take(&mut self, force: bool) -> Result<Option<Au>, String> {
-        if self.out.bytes.is_empty() || (!force && self.out.bytes.len() < IO_BYTES) {
+        if self.out.bytes.is_empty() || (!self.mp4 && !force && self.out.bytes.len() < IO_BYTES) {
             return Ok(None);
         }
         let bytes = std::mem::take(&mut self.out.bytes);
-        let (packets, tail) = bytes.as_chunks::<188>();
-        if !tail.is_empty() || packets.iter().any(|p| p[0] != 0x47) {
-            return Err("The MPEG-TS muxer produced an unaligned packet".into());
+        if self.mp4 {
+            // Fragment output can lag the input packet by one fragment. Use the
+            // input timeline for pacing, while the MP4 carries its own timestamps.
+            self.last_ns = self.last_ns.max(self.latest_pts);
+        } else {
+            let (packets, tail) = bytes.as_chunks::<188>();
+            if !tail.is_empty() || packets.iter().any(|p| p[0] != 0x47) {
+                return Err("The MPEG-TS muxer produced an unaligned packet".into());
+            }
+            self.last_ns = self.last_ns.max(self.clock.stamp(&bytes));
         }
-        self.last_ns = self.last_ns.max(self.clock.stamp(&bytes));
         if force {
             self.last_ns = self.last_ns.max(self.latest_pts);
         }
@@ -233,7 +263,7 @@ impl<'a> Mux<'a> {
 impl Drop for Mux<'_> {
     fn drop(&mut self) {
         let [video, audio] = self.timestamps.each_ref().map(|t| t.corrections);
-        crate::sdl::log(&format!("ff: TS timestamp corrections: video {video}, audio {audio}"));
+        crate::sdl::log(&format!("ff: container timestamp corrections: video {video}, audio {audio}"));
         unsafe {
             if !self.fmt.is_null() {
                 (*self.fmt).pb = null_mut();

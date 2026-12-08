@@ -535,10 +535,11 @@ fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, siz
     )
 }
 
-/// TS includes its own timestamps and is fed on channel zero, not the two RAW ES lanes.
-fn payload_ts(app: &str, window: &str, video: Codec, audio: Option<Codec>) -> String {
+/// Containers include their own timestamps and are fed on channel zero, not the RAW ES lanes.
+fn payload_container(app: &str, window: &str, video: Codec, audio: Option<Codec>) -> String {
+    let format = if video == Codec::Mpeg4 { r#""format":"MP4""# } else { r#""format":"TS""# };
     payload(app, window, video, audio)
-        .replace(r#""format":"RAW""#, r#""format":"TS""#)
+        .replace(r#""format":"RAW""#, format)
         .replace(r#""seperatedPTS":true"#, r#""seperatedPTS":false"#)
 }
 
@@ -1047,7 +1048,7 @@ mod tests {
 
     #[test]
     fn ts_probe_declares_a_container() {
-        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w", Codec::Mpeg2, Some(Codec::Ac3))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload_container("a", "w", Codec::Mpeg2, Some(Codec::Ac3))).unwrap();
         let c = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
         assert_eq!(c["format"], "TS");
         assert_eq!(c["codec"]["video"], "MPEG2");
@@ -1055,10 +1056,10 @@ mod tests {
     }
 
     #[test]
-    fn mpeg4_ts_declares_mp3() {
-        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w", Codec::Mpeg4, Some(Codec::Mp3))).unwrap();
+    fn mpeg4_mp4_declares_mp3() {
+        let v: serde_json::Value = serde_json::from_str(&payload_container("a", "w", Codec::Mpeg4, Some(Codec::Mp3))).unwrap();
         let c = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
-        assert_eq!(c["format"], "TS");
+        assert_eq!(c["format"], "MP4");
         assert_eq!(c["codec"]["video"], "MPEG4");
         assert_eq!(c["codec"]["audio"], "MP3");
         assert_eq!(c["esInfo"]["seperatedPTS"], false);

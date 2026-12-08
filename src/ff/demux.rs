@@ -1271,7 +1271,7 @@ unsafe fn run(
         .ok_or("no such audio track")?;
     let local_ts = video.codec.container();
     if local_ts && !matches!(a_how, How::Direct(Codec::Aac | Codec::Ac3 | Codec::Eac3 | Codec::Mp3)) {
-        return Err("Local MPEG-TS currently requires AAC, AC3, EAC3 or MP3 audio.".into());
+        return Err("Local container remux currently requires AAC, AC3, EAC3 or MP3 audio.".into());
     }
     let adts = (!local_ts && a_how == How::Direct(Codec::Aac))
         .then(|| adts_params(acp))
@@ -1313,10 +1313,12 @@ unsafe fn run(
     }
 
     let mut mux = if local_ts {
+        let mp4 = video.codec == Codec::Mpeg4;
+        let format = if mp4 { "fragmented MP4" } else { "MPEG-TS" };
         log(&format!(
-            "ff: local MPEG-TS remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
+            "ff: local {format} remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
         ));
-        Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize])?)
+        Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize], mp4)?)
     } else {
         None
     };
