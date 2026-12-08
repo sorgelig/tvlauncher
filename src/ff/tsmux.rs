@@ -263,7 +263,9 @@ impl<'a> Mux<'a> {
 impl Drop for Mux<'_> {
     fn drop(&mut self) {
         let [video, audio] = self.timestamps.each_ref().map(|t| t.corrections);
-        crate::sdl::log(&format!("ff: container timestamp corrections: video {video}, audio {audio}"));
+        crate::sdl::log(&format!(
+            "ff: container timestamp corrections: video {video}, audio {audio}"
+        ));
         unsafe {
             if !self.fmt.is_null() {
                 (*self.fmt).pb = null_mut();
