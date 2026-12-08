@@ -433,19 +433,28 @@ fn payload_dv(
 }
 
 fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, size: Option<(i32, i32)>) -> String {
-    let (w, h) = if matches!(video, Codec::H265 | Codec::Av1 | Codec::Vp9) {
+    let (w, h) = if video == Codec::Mpeg2 {
+        (1920, 1088)
+    } else if matches!(video, Codec::H265 | Codec::Av1 | Codec::Vp9) {
         (3840, 2160)
     } else {
         (1920, 1080)
     };
     // H.264 can be UHD too. Never advertise less than the demuxer's picture size.
     let (w, h) = size.map_or((w, h), |(vw, vh)| (w.max(vw), h.max(vh)));
+    let fps = if video == Codec::Mpeg2 { 30 } else { 60 };
+    let es_size = match (video, size) {
+        (Codec::Mpeg2, Some((vw, vh))) if vw > 0 && vh > 0 => {
+            format!(r#","videoWidth":{vw},"videoHeight":{vh}"#)
+        }
+        _ => String::new(),
+    };
     let mut codec = format!(r#""video":"{}""#, video.payload_name());
     if let Some(a) = audio {
         codec.push_str(&format!(r#","audio":"{}""#, a.payload_name()));
     }
     format!(
-        r#"{{"args":[{{"mediaTransportType":"BUFFERSTREAM","option":{{"appId":"{app}","windowId":"{window}","externalStreamingInfo":{{"contents":{{"codec":{{{codec}}},"esInfo":{{"pauseAtDecodeTime":false,"ptsToDecode":0,"seperatedPTS":true}},"format":"RAW","provider":"tvlauncher"{pcm}}},"streamQualityInfo":true,"audioSync":true,"restartStreaming":false,"bufferingCtrInfo":{{"bufferMaxLevel":0,"bufferMinLevel":0,"preBufferByte":0,"qBufferLevelAudio":0,"qBufferLevelVideo":0,"srcBufferLevelAudio":{{"minimum":1,"maximum":1048576}},"srcBufferLevelVideo":{{"minimum":1,"maximum":8388608}}}}}},"needAudio":{},"queryPosition":false,"lowDelayMode":false,"transmission":{{"contentsType":"LIVE"}},"adaptiveStreaming":{{"audioOnly":false,"maxWidth":{w},"maxHeight":{h},"maxFrameRate":60}}}}}}]}}"#,
+        r#"{{"args":[{{"mediaTransportType":"BUFFERSTREAM","option":{{"appId":"{app}","windowId":"{window}","externalStreamingInfo":{{"contents":{{"codec":{{{codec}}},"esInfo":{{"pauseAtDecodeTime":false,"ptsToDecode":0,"seperatedPTS":true{es_size}}},"format":"RAW","provider":"tvlauncher"{pcm}}},"streamQualityInfo":true,"audioSync":true,"restartStreaming":false,"bufferingCtrInfo":{{"bufferMaxLevel":0,"bufferMinLevel":0,"preBufferByte":0,"qBufferLevelAudio":0,"qBufferLevelVideo":0,"srcBufferLevelAudio":{{"minimum":1,"maximum":1048576}},"srcBufferLevelVideo":{{"minimum":1,"maximum":8388608}}}}}},"needAudio":{},"queryPosition":false,"lowDelayMode":false,"transmission":{{"contentsType":"LIVE"}},"adaptiveStreaming":{{"audioOnly":false,"maxWidth":{w},"maxHeight":{h},"maxFrameRate":{fps}}}}}}}]}}"#,
         audio.is_some(),
         pcm = if audio == Some(Codec::Pcm) {
             r#","pcmInfo":{"format":"S16LE","channelMode":"stereo","layout":"interleaved","sampleRate":48,"bitsPerSample":16}"#
@@ -941,12 +950,21 @@ mod tests {
     }
 
     #[test]
-    fn mpeg2_load_declares_mpeg2_not_avc() {
+    fn mpeg2_load_uses_starfish_mpeg_name_and_limits() {
+        let p = payload_dv("a", "w", Codec::Mpeg2, Some(Codec::Ac3), None, Some((720, 480)));
+        let v: serde_json::Value = serde_json::from_str(&p).unwrap();
+        let o = &v["args"][0]["option"];
+        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["video"], "MPEG");
+        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["audio"], "AC3");
+        assert_eq!(o["adaptiveStreaming"]["maxFrameRate"], 30);
+        assert_eq!(o["adaptiveStreaming"]["maxHeight"], 1088);
+        assert_eq!(o["externalStreamingInfo"]["contents"]["esInfo"]["videoWidth"], 720);
+        assert_eq!(o["externalStreamingInfo"]["contents"]["esInfo"]["videoHeight"], 480);
         let p = payload("a", "w", Codec::Mpeg2, Some(Codec::Ac3));
         let v: serde_json::Value = serde_json::from_str(&p).unwrap();
         let o = &v["args"][0]["option"];
-        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["video"], "MPEG2");
-        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["audio"], "AC3");
+        assert_eq!(o["adaptiveStreaming"]["maxFrameRate"], 30);
+        assert!(o["externalStreamingInfo"]["contents"]["esInfo"]["videoWidth"].is_null());
     }
 
     #[test]

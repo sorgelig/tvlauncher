@@ -570,6 +570,9 @@ impl Player {
             profile,
             size,
         ));
+        if video == Codec::Mpeg2 {
+            log(&format!("film: MPEG-2 Load payload {}", p.to_string_lossy()));
+        }
         if unsafe { (smp.load)(smp.obj, p.as_ptr(), on_event) } & 0xff == 0 {
             return self.or_server(g, osd, direct, "The TV's player refused the video.", start);
         }
