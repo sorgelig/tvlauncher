@@ -1421,6 +1421,9 @@ const Y_BUTTONS: f32 = 870.0;
 const BTN_H: f32 = 72.0;
 /// Where the hero ends and the first row starts.
 const FOLD: f32 = 1000.0;
+// Collections have no playback buttons: keep the header and member posters on one screen.
+const COLLECTION_FOLD: f32 = 520.0;
+const COLLECTION_HERO_SHIFT: f32 = 360.0;
 /// A section heading and the space under it.
 const HEAD: f32 = 66.0;
 const SEASON_H: f32 = 56.0;
@@ -1757,8 +1760,13 @@ impl Page {
         r
     }
 
+    fn is_collection(&self) -> bool {
+        self.info.as_ref().is_some_and(|i| i.collection)
+    }
+
     fn layout(&self) -> Lay {
-        let mut y = FOLD;
+        let collection = self.is_collection();
+        let mut y = if collection { COLLECTION_FOLD } else { FOLD };
         let seasons = y;
         if self.seasons.len() > 1 {
             y += SEASON_H + 34.0;
@@ -1801,7 +1809,7 @@ impl Page {
             related,
             about,
             cols,
-            end: cols + HEAD + col_h + 80.0,
+            end: if collection { cols + 20.0 } else { cols + HEAD + col_h + 80.0 },
         }
     }
 
@@ -1997,6 +2005,10 @@ impl Page {
         x.more = (overview.chars().count() > 300 && !self.expanded)
             .then(|| g.text(g.f_label, "MORE", 0))
             .flatten();
+        if i.collection {
+            self.tex = x;
+            return;
+        }
         let row = |l: &str, v: &str| (g.text(g.f_small, l, 0), g.text(g.f_label, v, 520));
         let s = &i.streams;
         let mut info_rows = vec![];
@@ -2194,9 +2206,9 @@ impl Page {
 
     /// The pictures to fetch: the logo, then the focused row's around the focus, then the other rows' first ones.
     pub fn wanted(&self) -> Vec<(String, String)> {
-        let Some(i) = &self.info else { return vec![] };
         let src = &self.src;
-        let mut out: Vec<(String, String)> = vec![];
+        let mut out: Vec<(String, String)> = self.title.backdrop_request(self.pre, src).into_iter().collect();
+        let Some(i) = &self.info else { return out };
         if let (Some(tag), Some(path)) = (&i.logo, self.logo_path()) {
             out.extend(src.logo(&self.id, tag).map(|u| (u, path)));
         }
@@ -2274,6 +2286,7 @@ impl Page {
             Focus::Buttons => 0.0,
             Focus::Seasons | Focus::Eps => lay.seasons - SECTION_TOP,
             Focus::Cast => lay.cast - SECTION_TOP,
+            Focus::Related if self.is_collection() => 0.0,
             Focus::Related => lay.related - SECTION_TOP,
             Focus::About => lay.about - SECTION_TOP,
         };
@@ -2307,31 +2320,49 @@ impl Page {
             self.eps_tex.clear();
         }
         let sy = self.scroll;
-        // The backdrop shows behind the hero; below it the page is the plain background.
-        let fold = FOLD - 110.0 - sy;
-        g.tint(&g.vgrad, BG, 1.0);
-        g.copy(
-            &g.vgrad,
-            None,
-            FRect {
-                x: 0.0,
-                y: fold - 420.0,
-                w: W,
-                h: 420.0,
-            },
-        );
-        g.fill(
-            BG,
-            1.0,
-            FRect {
-                x: 0.0,
-                y: fold,
-                w: W,
-                h: (H - fold).max(0.0),
-            },
-        );
-        if sy < FOLD {
-            self.draw_hero(g, -sy);
+        if self.is_collection() {
+            // Keep the collection artwork behind the entire page, including
+            // the members and About. Dim it for text and poster legibility.
+            g.fill(
+                BG,
+                0.48,
+                FRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W,
+                    h: H,
+                },
+            );
+            if sy < COLLECTION_FOLD {
+                self.draw_hero(g, -sy - COLLECTION_HERO_SHIFT);
+            }
+        } else {
+            // The backdrop shows behind the hero; below it the page is the plain background.
+            let fold = FOLD - 110.0 - sy;
+            g.tint(&g.vgrad, BG, 1.0);
+            g.copy(
+                &g.vgrad,
+                None,
+                FRect {
+                    x: 0.0,
+                    y: fold - 420.0,
+                    w: W,
+                    h: 420.0,
+                },
+            );
+            g.fill(
+                BG,
+                1.0,
+                FRect {
+                    x: 0.0,
+                    y: fold,
+                    w: W,
+                    h: (H - fold).max(0.0),
+                },
+            );
+            if sy < FOLD {
+                self.draw_hero(g, -sy);
+            }
         }
         if self.info.is_none() {
             return;
@@ -2743,6 +2774,9 @@ impl Page {
                 DIM,
                 1.0,
             );
+        }
+        if self.is_collection() {
+            return;
         }
         for (c, rows) in t.cols.iter().enumerate() {
             let x = COLS[c];
