@@ -154,13 +154,6 @@ impl Player {
             Source::Server("Direct Play is off in this profile")
         } else {
             match self.open_file(g, it, &mut osd) {
-                Ok(Some(d))
-                    if mode != 2
-                        && matches!(&it.backend, Backend::Jellyfin(_))
-                        && d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2) =>
-                {
-                    Source::Server(MPEG_TS)
-                }
                 Ok(Some(d)) => Source::File(d),
                 Ok(None) => return (it.resume, After::Stopped),
                 Err((_, why)) if mode == 2 => {
@@ -210,6 +203,13 @@ impl Player {
                     };
                 }
                 Vod::Server(t, reason, why) => {
+                    let reason = if matches!(&src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2))
+                        && matches!(&it.backend, Backend::Jellyfin(_))
+                    {
+                        MPEG_TS
+                    } else {
+                        reason
+                    };
                     log(&format!("film: the server converts it from here: {why}"));
                     src = Source::Server(reason);
                     events[0].clear();
@@ -457,14 +457,10 @@ impl Player {
                 choice.second.map(|s| s.index)
             ));
         }
-        let container = matches!(src, Source::Server(MPEG_TS));
-        if matches!(src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2)) {
-            let reason = if matches!(&it.backend, Backend::Jellyfin(_)) {
-                MPEG_TS
-            } else {
-                "MPEG-2 needs server conversion"
-            };
-            return Vod::Server(start, reason, "MPEG-2 needs a native container remux".into());
+        let local_ts = matches!(src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2));
+        let container = local_ts || matches!(src, Source::Server(MPEG_TS));
+        if local_ts {
+            log(&format!("film: local MPEG-TS, audio index {:?}, start {} s", choice.audio, start / TICKS));
         }
         let mut loading = None;
         let fetch = |sel: SubSel, save: bool| {
@@ -503,7 +499,7 @@ impl Player {
         let start_s = start / TICKS;
         // Before the pipeline loads: the receiver link is set up as it connects.
         let (lossless_mode, _armed) = match src {
-            Source::File(d) => {
+            Source::File(d) if !local_ts => {
                 let kind = d
                     .info
                     .audio
@@ -512,7 +508,7 @@ impl Player {
                     .map_or(lossless::Kind::Other, |a| a.kind);
                 lossless::arm(kind)
             }
-            Source::Server(_) => lossless::arm(lossless::Kind::Other),
+            _ => lossless::arm(lossless::Kind::Other),
         };
         let run = match src {
             Source::File(d) => {
@@ -611,19 +607,16 @@ impl Player {
         });
         if container {
             log(&format!("film: TS container Load {}", p.to_string_lossy()));
-            SIZE.store(720 << 16 | 480, Ordering::SeqCst);
+            let (w, h) = size.unwrap_or((720, 480));
+            SIZE.store((w as u32) << 16 | h as u32, Ordering::SeqCst);
         }
         if unsafe { (smp.load)(smp.obj, p.as_ptr(), on_event) } & 0xff == 0 {
             return self.or_server(g, osd, direct, "The TV's player refused the video.", start);
         }
         foreground();
         if container {
-            let mut src = Rect {
-                x: 0,
-                y: 0,
-                w: 720,
-                h: 480,
-            };
+            let (w, h) = size.unwrap_or((720, 480));
+            let mut src = Rect { x: 0, y: 0, w, h };
             let mut dst = Rect {
                 x: 0,
                 y: 0,
@@ -637,6 +630,8 @@ impl Player {
         let mut pending = None::<Au>;
         let mut preloaded = None::<i64>;
         let mut preload_full = false;
+        let mut preload_eof = false;
+        let mut deferred = std::collections::VecDeque::new();
         while unsafe { (smp.loaded)(smp.obj) } & 0xff == 0 {
             let k = fkey();
             let err = ERROR.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -654,15 +649,20 @@ impl Player {
                 };
             }
             if container {
-                if pending.is_none() {
+                if pending.is_none() && !preload_eof {
                     match run.q.try_pop() {
                         Some(Feed::Au(a)) => pending = Some(a),
                         Some(Feed::Base(b)) => origin = b / 100,
+                        Some(Feed::End(e)) if e == ENDED && preloaded.is_some() => {
+                            deferred.push_back(Feed::End(e));
+                            preload_eof = true;
+                        }
                         Some(Feed::End(e)) => {
                             smp.retire();
-                            return self.vod_fail(g, osd, &e, start);
+                            return self.or_server(g, osd, direct, &e, start);
                         }
-                        _ => {}
+                        Some(f) => deferred.push_back(f),
+                        None => {}
                     }
                 }
                 if let Some(a) = &pending {
@@ -980,6 +980,7 @@ impl Player {
                                 return Vod::Page(pos);
                             }
                             Some(Pick::Audio(i)) if choice.audio != Some(i) => {
+                                log(&format!("film: audio stream {:?} -> {i}", choice.audio));
                                 choice.audio = Some(i);
                                 smp.retire();
                                 let can = match src {
@@ -1182,7 +1183,7 @@ impl Player {
             loop {
                 let au = match pending.take() {
                     Some(a) => a,
-                    None => match run.q.try_pop() {
+                    None => match deferred.pop_front().or_else(|| run.q.try_pop()) {
                         Some(Feed::Au(a)) => a,
                         Some(Feed::Base(b)) => {
                             origin = b / 100;

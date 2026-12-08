@@ -16,6 +16,7 @@ pub mod demux;
 pub mod dolby;
 pub mod lossless;
 pub mod range;
+mod tsmux;
 
 pub enum AVInputFormat {}
 pub enum AVIOContext {}
@@ -226,6 +227,17 @@ table! {
     fn av_read_frame(*mut AVFormatContext, *mut AVPacket) -> c_int;
     fn av_seek_frame(*mut AVFormatContext, c_int, i64, c_int) -> c_int;
     fn avformat_close_input(*mut *mut AVFormatContext);
+    fn avformat_alloc_output_context2(*mut *mut AVFormatContext, *const c_void, *const c_char, *const c_char) -> c_int;
+    fn avformat_free_context(*mut AVFormatContext);
+    fn avformat_new_stream(*mut AVFormatContext, *const AVCodec) -> *mut AVStream;
+    fn avformat_write_header(*mut AVFormatContext, *mut *mut AVDictionary) -> c_int;
+    fn av_interleaved_write_frame(*mut AVFormatContext, *mut AVPacket) -> c_int;
+    fn av_write_trailer(*mut AVFormatContext) -> c_int;
+    fn avio_flush(*mut AVIOContext);
+    fn avio_context_free(*mut *mut AVIOContext);
+    fn avcodec_parameters_copy(*mut AVCodecParameters, *const AVCodecParameters) -> c_int;
+    fn av_packet_rescale_ts(*mut AVPacket, AVRational, AVRational);
+    fn av_grow_packet(*mut AVPacket, c_int) -> c_int;
     fn avio_alloc_context(
         *mut u8, c_int, c_int, *mut c_void,
         Option<extern "C" fn(*mut c_void, *mut u8, c_int) -> c_int>,
@@ -335,6 +347,10 @@ pub unsafe fn stream_codecpar(s: *mut AVStream) -> *mut AVCodecParameters {
 
 pub unsafe fn stream_time_base(s: *mut AVStream) -> AVRational {
     *((s as *const u8).add(STREAM_TIME_BASE) as *const AVRational)
+}
+
+pub unsafe fn set_stream_time_base(s: *mut AVStream, tb: AVRational) {
+    *((s as *mut u8).add(STREAM_TIME_BASE) as *mut AVRational) = tb;
 }
 
 pub unsafe fn stream_tag(f: &Fns, s: *mut AVStream, key: &CStr) -> Option<String> {

@@ -1254,8 +1254,14 @@ unsafe fn run(
         .find(|a| a.stream == audio)
         .map(|a| a.how)
         .ok_or("no such audio track")?;
-    let adts = (a_how == How::Direct(Codec::Aac)).then(|| adts_params(acp)).flatten();
-    if a_how == How::Direct(Codec::Aac) && adts.is_none() {
+    let local_ts = video.codec == Codec::Mpeg2;
+    if local_ts && !matches!(a_how, How::Direct(Codec::Aac | Codec::Ac3 | Codec::Eac3)) {
+        return Err("Local MPEG-TS currently requires AAC, AC3 or EAC3 audio.".into());
+    }
+    let adts = (!local_ts && a_how == How::Direct(Codec::Aac))
+        .then(|| adts_params(acp))
+        .flatten();
+    if !local_ts && a_how == How::Direct(Codec::Aac) && adts.is_none() {
         return Err("The AAC audio has a sample rate that ADTS cannot name.".into());
     }
     let mut conv = match a_how {
@@ -1291,7 +1297,16 @@ unsafe fn run(
         }
     }
 
+    let mut mux = if local_ts {
+        log(&format!("ff: local MPEG-TS remux, video stream {vstream}, audio stream {audio} ({a_how:?})"));
+        Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize])?)
+    } else {
+        None
+    };
     let pkt = (f.av_packet_alloc)();
+    if pkt.is_null() {
+        return Err("FFmpeg packet allocation failed".into());
+    }
     let a_codec = match (lossless, a_how) {
         (Mode::Dts | Mode::TrueHd, _) => Some(Codec::Eac3),
         (Mode::DtsCore, _) => Some(Codec::Pcm),
@@ -1338,7 +1353,7 @@ unsafe fn run(
     let mut au_buf: Vec<u8> = Vec::new();
     let mut converted: Vec<(i64, Vec<u8>)> = vec![];
     let (mut videos, mut audios, mut subs_n) = (0u32, 0u32, 0u32);
-    let result = loop {
+    let result = 'read: loop {
         if q.is_closed() {
             break Ok(());
         }
@@ -1348,6 +1363,20 @@ unsafe fn run(
                 break Ok(());
             }
             break if r == AVERROR_EOF {
+                if let Some(m) = mux.as_mut() {
+                    if let Err(e) = m.finish() {
+                        break 'read Err(e);
+                    }
+                    match m.take(true) {
+                        Ok(Some(a)) => {
+                            if !q.push(Feed::Au(a)) {
+                                break 'read Ok(());
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => break 'read Err(e),
+                    }
+                }
                 q.push(Feed::End(ENDED.into()));
                 Ok(())
             } else {
@@ -1363,7 +1392,26 @@ unsafe fn run(
         };
         let pts = pts_ns(f, pkt, st);
         let mut alive = true;
-        if si == vstream {
+        if si == vstream && local_ts {
+            if let Some(pts) = pts {
+                let key = (*pkt).flags & AV_PKT_FLAG_KEY != 0;
+                if base.is_none() && key {
+                    base = Some(pts);
+                    alive = q.push(Feed::Base(pts));
+                }
+                if let Some(b) = base.filter(|b| alive && pts >= *b && !data.is_empty()) {
+                    let prefix = if key && ed.starts_with(&[0, 0, 1, 0xb3]) && !data.windows(4).any(|w| w == [0, 0, 1, 0xb3]) {
+                        ed
+                    } else {
+                        &[]
+                    };
+                    if let Err(e) = mux.as_mut().unwrap().packet(pkt, stream_time_base(st), 0, b, prefix) {
+                        break Err(e);
+                    }
+                    videos += 1;
+                }
+            }
+        } else if si == vstream {
             if let Some(pts) = pts {
                 let container_key = (*pkt).flags & AV_PKT_FLAG_KEY != 0;
                 let key = match video.codec {
@@ -1398,7 +1446,14 @@ unsafe fn run(
                 }
             }
         } else if let Some(b) = base {
-            if si as i32 == audio {
+            if si as i32 == audio && local_ts {
+                if pts.is_some_and(|p| p >= b - 40_000_000) && !data.is_empty() {
+                    if let Err(e) = mux.as_mut().unwrap().packet(pkt, stream_time_base(st), 1, b, &[]) {
+                        break Err(e);
+                    }
+                    audios += 1;
+                }
+            } else if si as i32 == audio {
                 if let Some(pts) = pts.filter(|p| *p >= b - 40_000_000) {
                     let silent = |t: i64| Au {
                         video: false,
@@ -1530,6 +1585,17 @@ unsafe fn run(
         (f.av_packet_unref)(pkt);
         if !alive {
             break Ok(());
+        }
+        if let Some(m) = mux.as_mut() {
+            match m.take(false) {
+                Ok(Some(a)) => {
+                    if !q.push(Feed::Au(a)) {
+                        break Ok(());
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => break Err(e),
+            }
         }
     };
     if let Some(s) = dolby::summary() {
