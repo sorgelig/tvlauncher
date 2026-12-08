@@ -1320,7 +1320,13 @@ unsafe fn run(
         log(&format!(
             "ff: local MPEG-TS remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
         ));
-        Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize], false, false)?)
+        Some(tsmux::Mux::open(
+            f,
+            streams[vstream],
+            streams[audio as usize],
+            false,
+            false,
+        )?)
     } else {
         None
     };

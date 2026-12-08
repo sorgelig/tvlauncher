@@ -79,11 +79,7 @@ struct Picture {
 fn timing(group: &[Picture], i: usize) -> (i64, i64) {
     let p = &group[i];
     let dts = p.slot - p.duration;
-    let pts = if i == 0 {
-        group.last().unwrap().slot
-    } else {
-        dts
-    };
+    let pts = if i == 0 { group.last().unwrap().slot } else { dts };
     (pts, dts)
 }
 
@@ -131,7 +127,15 @@ impl<'a> Repair<'a> {
         r.tb = (*r.ctx).time_base_out;
         let fps = (*cp).framerate;
         if fps.num > 0 && fps.den > 0 {
-            r.default_duration = (f.av_rescale_q)(1, AVRational { num: fps.den, den: fps.num }, r.tb).max(1);
+            r.default_duration = (f.av_rescale_q)(
+                1,
+                AVRational {
+                    num: fps.den,
+                    den: fps.num,
+                },
+                r.tb,
+            )
+            .max(1);
         }
         r.receive = (f.av_packet_alloc)();
         r.write = (f.av_packet_alloc)();
@@ -170,7 +174,11 @@ impl<'a> Repair<'a> {
             let picture = Picture {
                 data: clean(d),
                 slot,
-                duration: if p.duration > 0 { p.duration } else { self.default_duration },
+                duration: if p.duration > 0 {
+                    p.duration
+                } else {
+                    self.default_duration
+                },
                 kind,
             };
             (self.f.av_packet_unref)(self.receive);
@@ -194,7 +202,10 @@ impl<'a> Repair<'a> {
         self.bytes = 0;
         for (i, p) in group.iter().enumerate() {
             let (pts, dts) = timing(&group, i);
-            check((self.f.av_new_packet)(self.write, p.data.len() as c_int), "output packet")?;
+            check(
+                (self.f.av_new_packet)(self.write, p.data.len() as c_int),
+                "output packet",
+            )?;
             std::ptr::copy_nonoverlapping(p.data.as_ptr(), (*self.write).data, p.data.len());
             (*self.write).pts = pts;
             (*self.write).dts = dts;
@@ -242,9 +253,24 @@ mod tests {
     #[test]
     fn reference_group_recovers_reordered_timestamps() {
         let group = [
-            Picture { data: vec![], slot: 1, duration: 1, kind: 1 },
-            Picture { data: vec![], slot: 2, duration: 1, kind: 2 },
-            Picture { data: vec![], slot: 3, duration: 1, kind: 2 },
+            Picture {
+                data: vec![],
+                slot: 1,
+                duration: 1,
+                kind: 1,
+            },
+            Picture {
+                data: vec![],
+                slot: 2,
+                duration: 1,
+                kind: 2,
+            },
+            Picture {
+                data: vec![],
+                slot: 3,
+                duration: 1,
+                kind: 2,
+            },
         ];
         assert_eq!(timing(&group, 0), (3, 0));
         assert_eq!(timing(&group, 1), (1, 1));

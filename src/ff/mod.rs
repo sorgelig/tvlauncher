@@ -15,9 +15,9 @@ pub mod convert;
 pub mod demux;
 pub mod dolby;
 pub mod lossless;
+mod packed_mpeg4;
 pub mod range;
 mod tsmux;
-mod packed_mpeg4;
 
 pub enum AVInputFormat {}
 pub enum AVIOContext {}
