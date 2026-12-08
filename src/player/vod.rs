@@ -1282,7 +1282,10 @@ impl Player {
             }
             // LG made no write to its ES renderer: its DD+ route is not in pass-through on this output (TV speakers, or
             // a receiver without DD+). Start again without the carrier.
-            if !container && clock.running() && !paused && lossless::silent_route((clock.now().as_millis() as i64 * 24 / 1000) as i32)
+            if !container
+                && clock.running()
+                && !paused
+                && lossless::silent_route((clock.now().as_millis() as i64 * 24 / 1000) as i32)
             {
                 log("film: the receiver link did not take the carrier; starting again without it");
                 smp.retire();
