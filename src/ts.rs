@@ -7,10 +7,12 @@ pub enum Codec {
     H265,
     /// MPEG-2 video from a film file or MPEG-TS.
     Mpeg2,
+    Mpeg4,
     /// Only from a film file, and only on a TV whose table lists the decoder (`ff::demux::tv_decodes`).
     Av1,
     Vp9,
     Aac,
+    Mp3,
     Ac3,
     Eac3,
     Dts,
@@ -19,15 +21,22 @@ pub enum Codec {
 }
 
 impl Codec {
+    /// Legacy pictures are fed to LG in a transport stream, not as RAW ES.
+    pub fn container(self) -> bool {
+        matches!(self, Self::Mpeg2 | Self::Mpeg4)
+    }
+
     /// The name in the Load payload's `codec` object.
     pub fn payload_name(self) -> &'static str {
         match self {
             Codec::H264 => "H264",
             Codec::H265 => "H265",
             Codec::Mpeg2 => "MPEG2",
+            Codec::Mpeg4 => "MPEG4",
             Codec::Av1 => "AV1",
             Codec::Vp9 => "VP9",
             Codec::Aac => "AAC",
+            Codec::Mp3 => "MP3",
             Codec::Ac3 => "AC3",
             Codec::Eac3 => "AC3 PLUS",
             Codec::Dts => "DTS",
@@ -283,6 +292,7 @@ fn pmt(s: &[u8]) -> (Stream, Stream) {
         let desc = s.get(j + 5..(j + 5 + esl).min(end)).unwrap_or(&[]);
         let codec = match s[j] {
             0x02 => Some(Codec::Mpeg2),
+            0x10 => Some(Codec::Mpeg4),
             0x1b => Some(Codec::H264),
             0x24 => Some(Codec::H265),
             0x0f => Some(Codec::Aac),
@@ -292,7 +302,7 @@ fn pmt(s: &[u8]) -> (Stream, Stream) {
             _ => None,
         };
         match codec {
-            Some(c @ (Codec::H264 | Codec::H265 | Codec::Mpeg2)) => video = video.or(Some((pid, c))),
+            Some(c @ (Codec::H264 | Codec::H265 | Codec::Mpeg2 | Codec::Mpeg4)) => video = video.or(Some((pid, c))),
             Some(c) => audio = audio.or(Some((pid, c))),
             None => {}
         }
@@ -335,6 +345,9 @@ fn is_key(codec: Codec, d: &[u8]) -> bool {
     if codec == Codec::Mpeg2 {
         return d.windows(4).any(|w| w == [0, 0, 1, 0xb3])
             || d.windows(6).any(|w| w[..4] == [0, 0, 1, 0] && (w[5] >> 3 & 7) == 1);
+    }
+    if codec == Codec::Mpeg4 {
+        return d.windows(5).any(|w| w[..4] == [0, 0, 1, 0xb6] && w[4] >> 6 == 0);
     }
     d.windows(4).any(|w| {
         w[..3] == [0, 0, 1]

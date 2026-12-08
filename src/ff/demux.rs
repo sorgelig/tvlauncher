@@ -494,6 +494,8 @@ fn video_refusal_on(name: &str, profile: c_int, bits: c_int, has: fn(&str) -> bo
         // MPEG-2 Main/Simple are long-standing LG file playback formats.
         "mpeg2video" if matches!(profile, 4 | 5 | -99 | -1) && bits <= 8 => None,
         "mpeg2video" => Some(format!("the TV does not decode MPEG-2 profile {profile} ({bits} bit)")),
+        "mpeg4" if matches!(profile, 0 | 15 | -99 | -1) && bits <= 8 => None,
+        "mpeg4" => Some(format!("the TV does not decode MPEG-4 profile {profile} ({bits} bit)")),
         other => Some(format!("the TV does not decode {other} in a film file")),
     }
 }
@@ -553,6 +555,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
                 let codec = match name.as_str() {
                     "hevc" => Codec::H265,
                     "mpeg2video" => Codec::Mpeg2,
+                    "mpeg4" => Codec::Mpeg4,
                     "av1" => Codec::Av1,
                     "vp9" => Codec::Vp9,
                     _ => Codec::H264,
@@ -574,6 +577,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
                 let ch = (*cp).ch_layout.nb_channels;
                 let how = match name.as_str() {
                     "aac" => How::Direct(Codec::Aac),
+                    "mp3" => How::Direct(Codec::Mp3),
                     "ac3" => How::Direct(Codec::Ac3),
                     "eac3" => How::Direct(Codec::Eac3),
                     "truehd" | "mlp" | "flac" | "alac" | "vorbis" | "pcm_s16le" | "pcm_s16be" | "pcm_s24le"
@@ -1202,6 +1206,17 @@ fn mpeg2_picture(data: &[u8], key: bool, extra: &[u8], out: &mut Vec<u8>) {
     out.extend_from_slice(data);
 }
 
+fn needs_sequence_header(codec: Codec, extra: &[u8], data: &[u8]) -> bool {
+    match codec {
+        Codec::Mpeg2 => extra.starts_with(&[0, 0, 1, 0xb3]) && !data.windows(4).any(|w| w == [0, 0, 1, 0xb3]),
+        Codec::Mpeg4 => {
+            let has_vol = |d: &[u8]| d.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 0xf0 == 0x20);
+            has_vol(extra) && !has_vol(data)
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn run(
     f: &Fns,
@@ -1254,9 +1269,9 @@ unsafe fn run(
         .find(|a| a.stream == audio)
         .map(|a| a.how)
         .ok_or("no such audio track")?;
-    let local_ts = video.codec == Codec::Mpeg2;
-    if local_ts && !matches!(a_how, How::Direct(Codec::Aac | Codec::Ac3 | Codec::Eac3)) {
-        return Err("Local MPEG-TS currently requires AAC, AC3 or EAC3 audio.".into());
+    let local_ts = video.codec.container();
+    if local_ts && !matches!(a_how, How::Direct(Codec::Aac | Codec::Ac3 | Codec::Eac3 | Codec::Mp3)) {
+        return Err("Local MPEG-TS currently requires AAC, AC3, EAC3 or MP3 audio.".into());
     }
     let adts = (!local_ts && a_how == How::Direct(Codec::Aac))
         .then(|| adts_params(acp))
@@ -1402,12 +1417,11 @@ unsafe fn run(
                     alive = q.push(Feed::Base(pts));
                 }
                 if let Some(b) = base.filter(|b| alive && pts >= *b && !data.is_empty()) {
-                    let prefix =
-                        if key && ed.starts_with(&[0, 0, 1, 0xb3]) && !data.windows(4).any(|w| w == [0, 0, 1, 0xb3]) {
-                            ed
-                        } else {
-                            &[]
-                        };
+                    let prefix = if key && needs_sequence_header(video.codec, ed, data) {
+                        ed
+                    } else {
+                        &[]
+                    };
                     if let Err(e) = mux.as_mut().unwrap().packet(pkt, stream_time_base(st), 0, b, prefix) {
                         break Err(e);
                     }

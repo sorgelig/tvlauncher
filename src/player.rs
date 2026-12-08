@@ -504,7 +504,7 @@ fn payload_dv(
 }
 
 fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, size: Option<(i32, i32)>) -> String {
-    let (w, h) = if video == Codec::Mpeg2 {
+    let (w, h) = if video.container() {
         (1920, 1088)
     } else if matches!(video, Codec::H265 | Codec::Av1 | Codec::Vp9) {
         (3840, 2160)
@@ -513,7 +513,7 @@ fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, siz
     };
     // H.264 can be UHD too. Never advertise less than the demuxer's picture size.
     let (w, h) = size.map_or((w, h), |(vw, vh)| (w.max(vw), h.max(vh)));
-    let fps = if video == Codec::Mpeg2 { 30 } else { 60 };
+    let fps = if video.container() { 30 } else { 60 };
     let es_size = match (video, size) {
         (Codec::Mpeg2, Some((vw, vh))) if vw > 0 && vh > 0 => {
             format!(r#","videoWidth":{vw},"videoHeight":{vh}"#)
@@ -536,8 +536,8 @@ fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, siz
 }
 
 /// TS includes its own timestamps and is fed on channel zero, not the two RAW ES lanes.
-fn payload_ts(app: &str, window: &str, audio: Option<Codec>) -> String {
-    payload(app, window, Codec::Mpeg2, audio)
+fn payload_ts(app: &str, window: &str, video: Codec, audio: Option<Codec>) -> String {
+    payload(app, window, video, audio)
         .replace(r#""format":"RAW""#, r#""format":"TS""#)
         .replace(r#""seperatedPTS":true"#, r#""seperatedPTS":false"#)
 }
@@ -1047,10 +1047,21 @@ mod tests {
 
     #[test]
     fn ts_probe_declares_a_container() {
-        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w", Some(Codec::Ac3))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w", Codec::Mpeg2, Some(Codec::Ac3))).unwrap();
         let c = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
         assert_eq!(c["format"], "TS");
         assert_eq!(c["codec"]["video"], "MPEG2");
+        assert_eq!(c["esInfo"]["seperatedPTS"], false);
+    }
+
+    #[test]
+    fn mpeg4_ts_declares_mp3() {
+        let v: serde_json::Value =
+            serde_json::from_str(&payload_ts("a", "w", Codec::Mpeg4, Some(Codec::Mp3))).unwrap();
+        let c = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
+        assert_eq!(c["format"], "TS");
+        assert_eq!(c["codec"]["video"], "MPEG4");
+        assert_eq!(c["codec"]["audio"], "MP3");
         assert_eq!(c["esInfo"]["seperatedPTS"], false);
     }
 

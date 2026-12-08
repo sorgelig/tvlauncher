@@ -77,6 +77,7 @@ struct Start<'a> {
 /// How long the card counts down before the next episode starts.
 const UP_SECS: i64 = 10;
 const MPEG_TS: &str = "MPEG-2 container remux";
+const MPEG4_CONVERT: &str = "MPEG-4 requires server conversion";
 
 fn preroll_ready([audio, video]: [i64; 2], has_audio: bool, fed_video: bool, at_limit: bool) -> bool {
     (video >= 700_000_000 && (!has_audio || audio >= 300_000_000)) || (fed_video && at_limit)
@@ -207,6 +208,10 @@ impl Player {
                         && matches!(&it.backend, Backend::Jellyfin(_))
                     {
                         MPEG_TS
+                    } else if matches!(&src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg4))
+                        && matches!(&it.backend, Backend::Jellyfin(_))
+                    {
+                        MPEG4_CONVERT
                     } else {
                         reason
                     };
@@ -457,7 +462,7 @@ impl Player {
                 choice.second.map(|s| s.index)
             ));
         }
-        let local_ts = matches!(src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2));
+        let local_ts = matches!(src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec.container()));
         let container = local_ts || matches!(src, Source::Server(MPEG_TS));
         if local_ts {
             log(&format!(
@@ -525,6 +530,9 @@ impl Player {
                 let url = if container {
                     url.replace("&VideoCodec=h264,hevc", "&VideoCodec=mpeg2video")
                         .replace("&BreakOnNonKeyFrames=true", "&BreakOnNonKeyFrames=false")
+                } else if matches!(src, Source::Server(MPEG4_CONVERT)) {
+                    url.replace("&VideoCodec=h264,hevc", "&VideoCodec=h264")
+                        .replace("&AllowVideoStreamCopy=true", "&AllowVideoStreamCopy=false")
                 } else {
                     url
                 };
@@ -584,8 +592,15 @@ impl Player {
             }
             return self.vod_fail(g, osd, "MPEG-2 container playback currently needs Jellyfin.", start);
         }
-        if container && video != Codec::Mpeg2 {
-            return self.vod_fail(g, osd, "The server did not preserve the MPEG-2 video.", start);
+        if video == Codec::Mpeg4 && !container {
+            drop(run);
+            if matches!(&it.backend, Backend::Jellyfin(_)) && !matches!(src, Source::Server(MPEG4_CONVERT)) {
+                return Vod::Server(start, MPEG4_CONVERT, "The server copied MPEG-4 instead of converting it.".into());
+            }
+            return self.vod_fail(g, osd, "The server did not convert MPEG-4 to H.264.", start);
+        }
+        if container && !video.container() {
+            return self.vod_fail(g, osd, "The server did not preserve the legacy video codec.", start);
         }
         log(&format!("film: video {video:?}, audio {audio:?}, dolby vision {dv:?}"));
         *ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -605,7 +620,7 @@ impl Player {
         };
         log(&format!("film: decoder source size {size:?}"));
         let p = cstr(&if container {
-            payload_ts(APP, &window.0.to_string_lossy(), audio)
+            payload_ts(APP, &window.0.to_string_lossy(), video, audio)
         } else {
             payload_dv(APP, &window.0.to_string_lossy(), video, audio, profile, size)
         });
@@ -1547,6 +1562,7 @@ fn info_lines(
     let codec = match video {
         crate::ts::Codec::H265 => "H.265",
         crate::ts::Codec::Mpeg2 => "MPEG-2",
+        crate::ts::Codec::Mpeg4 => "MPEG-4 ASP",
         crate::ts::Codec::Av1 => "AV1",
         crate::ts::Codec::Vp9 => "VP9",
         _ => "H.264",
