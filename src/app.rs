@@ -245,10 +245,7 @@ struct Yt {
 
 enum DetailBack {
     Title(String),
-    Collection {
-        tab: String,
-        page: Box<detail::Page>,
-    },
+    Collection { tab: String, page: Box<detail::Page> },
 }
 
 pub struct App {

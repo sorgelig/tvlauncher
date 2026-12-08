@@ -1701,9 +1701,7 @@ impl Page {
                         };
                     } else if info.related.is_empty() && self.focus == Focus::Related {
                         self.focus = Focus::About;
-                    } else if self.info.as_ref().is_some_and(|i| i.related.is_empty())
-                        && !info.related.is_empty()
-                    {
+                    } else if self.info.as_ref().is_some_and(|i| i.related.is_empty()) && !info.related.is_empty() {
                         self.focus = Focus::Related;
                     }
                 }
@@ -3122,7 +3120,10 @@ mod tests {
         assert!(info.collection && !info.series && !info.episode);
         assert!(seasons.is_empty());
         assert_eq!(info.overview, "A set of films");
-        assert_eq!(info.related.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["m1", "m2", "c1"]);
+        assert_eq!(
+            info.related.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["m1", "m2", "c1"]
+        );
         assert_eq!(info.related[0].key.as_deref(), Some("tmdbm7"));
         assert_eq!(info.related[0].poster.as_deref(), Some("p1"));
         let Got::Loaded(empty, _, _) = parse(true, &json!({"item": {"Type": "BoxSet"}})) else {
