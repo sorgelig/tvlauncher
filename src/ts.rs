@@ -276,8 +276,7 @@ fn pes_payload(b: &[u8]) -> Option<(Option<u64>, &[u8])> {
 fn is_key(codec: Codec, d: &[u8]) -> bool {
     if codec == Codec::Mpeg2 {
         return d.windows(4).any(|w| w == [0, 0, 1, 0xb3])
-            || d.windows(6)
-                .any(|w| w[..4] == [0, 0, 1, 0] && (w[5] >> 3 & 7) == 1);
+            || d.windows(6).any(|w| w[..4] == [0, 0, 1, 0] && (w[5] >> 3 & 7) == 1);
     }
     d.windows(4).any(|w| {
         w[..3] == [0, 0, 1]
@@ -436,10 +435,7 @@ mod tests {
         let mut ts = packets(0, &psi(0, &[0, 1, 0xe1, 0]));
         ts.extend(packets(
             0x100,
-            &psi(
-                2,
-                &[0xe1, 1, 0xf0, 0, 0x02, 0xe1, 1, 0xf0, 0, 0x81, 0xe1, 2, 0xf0, 0],
-            ),
+            &psi(2, &[0xe1, 1, 0xf0, 0, 0x02, 0xe1, 1, 0xf0, 0, 0x81, 0xe1, 2, 0xf0, 0]),
         ));
         let p = [0, 0, 1, 0, 0, 0x10, 0x55];
         let i = [0, 0, 1, 0xb3, 0x2d, 2, 0, 0, 1, 0, 0, 8, 0x55];
