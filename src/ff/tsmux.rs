@@ -174,7 +174,7 @@ impl<'a> Mux<'a> {
                 "fragment flags",
             )?;
             check(
-                (f.av_opt_set)(priv_data, c"frag_duration".as_ptr(), c"500000".as_ptr(), 0),
+                (f.av_opt_set)(priv_data, c"frag_duration".as_ptr(), c"100000".as_ptr(), 0),
                 "fragment duration",
             )?;
         }
