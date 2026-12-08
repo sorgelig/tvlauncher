@@ -460,7 +460,11 @@ impl Player {
         let local_ts = matches!(src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2));
         let container = local_ts || matches!(src, Source::Server(MPEG_TS));
         if local_ts {
-            log(&format!("film: local MPEG-TS, audio index {:?}, start {} s", choice.audio, start / TICKS));
+            log(&format!(
+                "film: local MPEG-TS, audio index {:?}, start {} s",
+                choice.audio,
+                start / TICKS
+            ));
         }
         let mut loading = None;
         let fetch = |sel: SubSel, save: bool| {

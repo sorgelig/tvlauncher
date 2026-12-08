@@ -1298,7 +1298,9 @@ unsafe fn run(
     }
 
     let mut mux = if local_ts {
-        log(&format!("ff: local MPEG-TS remux, video stream {vstream}, audio stream {audio} ({a_how:?})"));
+        log(&format!(
+            "ff: local MPEG-TS remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
+        ));
         Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize])?)
     } else {
         None
@@ -1400,11 +1402,12 @@ unsafe fn run(
                     alive = q.push(Feed::Base(pts));
                 }
                 if let Some(b) = base.filter(|b| alive && pts >= *b && !data.is_empty()) {
-                    let prefix = if key && ed.starts_with(&[0, 0, 1, 0xb3]) && !data.windows(4).any(|w| w == [0, 0, 1, 0xb3]) {
-                        ed
-                    } else {
-                        &[]
-                    };
+                    let prefix =
+                        if key && ed.starts_with(&[0, 0, 1, 0xb3]) && !data.windows(4).any(|w| w == [0, 0, 1, 0xb3]) {
+                            ed
+                        } else {
+                            &[]
+                        };
                     if let Err(e) = mux.as_mut().unwrap().packet(pkt, stream_time_base(st), 0, b, prefix) {
                         break Err(e);
                     }

@@ -120,6 +120,7 @@ impl<'a> Mux<'a> {
         let f = self.f;
         if !prefix.is_empty() {
             let n = (*pkt).size.max(0) as usize;
+            check((f.av_packet_make_writable)(pkt), "writable packet")?;
             check((f.av_grow_packet)(pkt, prefix.len() as c_int), "sequence header")?;
             let data = (*pkt).data;
             std::ptr::copy(data, data.add(prefix.len()), n);

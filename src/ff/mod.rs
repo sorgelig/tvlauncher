@@ -238,6 +238,7 @@ table! {
     fn avcodec_parameters_copy(*mut AVCodecParameters, *const AVCodecParameters) -> c_int;
     fn av_packet_rescale_ts(*mut AVPacket, AVRational, AVRational);
     fn av_grow_packet(*mut AVPacket, c_int) -> c_int;
+    fn av_packet_make_writable(*mut AVPacket) -> c_int;
     fn avio_alloc_context(
         *mut u8, c_int, c_int, *mut c_void,
         Option<extern "C" fn(*mut c_void, *mut u8, c_int) -> c_int>,
