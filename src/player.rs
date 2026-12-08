@@ -35,6 +35,7 @@ const APP: &str = "tvlauncher";
 
 enum Msg {
     Streams(Option<Codec>, Option<Codec>),
+    Base(i64),
     Au(Au),
     End(String),
 }
@@ -74,8 +75,13 @@ fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
     let (url, shared) = (url.to_string(), curl.clone());
     std::thread::spawn(move || {
         let mut demux = Demux::default();
+        let mut transport_clock = crate::ts::TransportClock::default();
+        let mut announced = false;
         // Reads one address to its end: Ok(false) once nobody listens any more.
-        let mut pump = |url: &str| -> Result<bool, String> {
+        let mut pump = |url: &str, base: Option<i64>| -> Result<bool, String> {
+            if container && let Some(base) = base && tx.send(Msg::Base(base)).is_err() {
+                return Ok(false);
+            }
             let mut child = curl_stream(url).map_err(|e| format!("curl: {e}"))?;
             shared.pid.store(child.id(), Ordering::SeqCst);
             if shared.stop.load(Ordering::SeqCst) {
@@ -106,6 +112,27 @@ fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
                 }
                 if container {
                     carry.extend_from_slice(&buf[..n]);
+                    if !announced {
+                        demux.push(&buf[..n], &mut out);
+                        for o in out.drain(..) {
+                            if let Out::Streams { video, audio } = o {
+                                if tx.send(Msg::Streams(video, audio)).is_err() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    return Ok(false);
+                                }
+                                announced = true;
+                            }
+                        }
+                        if !announced {
+                            if carry.len() > 1024 * 1024 {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Err("The MPEG-TS stream has no program map.".into());
+                            }
+                            continue;
+                        }
+                    }
                     let count = carry.len() / 188 * 188;
                     if count == 0 {
                         continue;
@@ -115,12 +142,13 @@ fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
                         let _ = child.wait();
                         return Err("The server did not send aligned MPEG-TS packets.".into());
                     }
+                    let pts_ns = transport_clock.stamp(&carry[..count]);
                     let data = carry.drain(..count).collect();
                     if tx
                         .send(Msg::Au(Au {
                             video: true,
                             key: false,
-                            pts_ns: 0,
+                            pts_ns,
                             data,
                         }))
                         .is_err()
@@ -146,9 +174,9 @@ fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
             }
         };
         let r = if hls::is_hls(&url) {
-            read_hls(&url, skip_s, &shared.stop, &mut pump)
+            read_hls(&url, skip_s, &shared.stop, container, &mut pump)
         } else {
-            pump(&url).and_then(|more| if more { Err(ENDED.into()) } else { Ok(()) })
+            pump(&url, None).and_then(|more| if more { Err(ENDED.into()) } else { Ok(()) })
         };
         if let Err(e) = r {
             let _ = tx.send(Msg::End(e));
@@ -165,7 +193,8 @@ fn read_hls(
     url: &str,
     skip_s: f64,
     stop: &AtomicBool,
-    pump: &mut impl FnMut(&str) -> Result<bool, String>,
+    strict: bool,
+    pump: &mut impl FnMut(&str, Option<i64>) -> Result<bool, String>,
 ) -> Result<(), String> {
     let mut url = url.to_string();
     let (mut next, mut masters, mut failed) = (None::<u64>, 0, 0);
@@ -210,10 +239,12 @@ fn read_hls(
                     })
                     .max(seq);
                 for (n, seg) in (seq..).zip(&segs).skip((from - seq) as usize) {
-                    match pump(seg) {
+                    let base = (next.is_none() && end)
+                        .then(|| (durs.iter().take((n - seq) as usize).sum::<f64>() * 1e9) as i64);
+                    match pump(seg, base) {
                         Ok(true) => failed = 0,
                         Ok(false) => return Ok(()),
-                        Err(e) if failed < 3 => {
+                        Err(e) if !strict && failed < 3 => {
                             failed += 1;
                             log(&format!("play: segment {n} skipped: {e}"));
                         }
@@ -242,6 +273,7 @@ pub fn probe(url: &str) -> ExitCode {
     while let Some(left) = end.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(left) {
             Ok(Msg::Streams(v, a)) => println!("streams: video {v:?}, audio {a:?}"),
+            Ok(Msg::Base(_)) => {}
             Ok(Msg::Au(au)) => {
                 n[au.video as usize] += 1;
                 keys += u32::from(au.key && au.video);
@@ -504,8 +536,8 @@ fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, siz
 }
 
 /// TS includes its own timestamps and is fed on channel zero, not the two RAW ES lanes.
-fn payload_ts(app: &str, window: &str) -> String {
-    payload(app, window, Codec::Mpeg2, Some(Codec::Ac3))
+fn payload_ts(app: &str, window: &str, audio: Option<Codec>) -> String {
+    payload(app, window, Codec::Mpeg2, audio)
         .replace(r#""format":"RAW""#, r#""format":"TS""#)
         .replace(r#""seperatedPTS":true"#, r#""seperatedPTS":false"#)
 }
@@ -706,7 +738,7 @@ impl Player {
                     return self.fail(g, banner, "This channel has no H.264 or H.265 picture.")
                 }
                 Ok(Msg::End(e)) => return self.fail(g, banner, &e),
-                Ok(Msg::Au(_)) | Err(_) => {}
+                Ok(Msg::Au(_) | Msg::Base(_)) | Err(_) => {}
             }
             if t.elapsed() > Duration::from_secs(15) {
                 return self.fail(
@@ -802,7 +834,7 @@ impl Player {
                     Some(a) => a,
                     None => match reader.rx.try_recv() {
                         Ok(Msg::Au(a)) => a,
-                        Ok(Msg::Streams(..)) => continue,
+                        Ok(Msg::Streams(..) | Msg::Base(_)) => continue,
                         Ok(Msg::End(e)) => {
                             smp.retire();
                             return self.fail(g, banner, &e);
@@ -1015,7 +1047,7 @@ mod tests {
 
     #[test]
     fn ts_probe_declares_a_container() {
-        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w", Some(Codec::Ac3))).unwrap();
         let c = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
         assert_eq!(c["format"], "TS");
         assert_eq!(c["codec"]["video"], "MPEG2");

@@ -76,7 +76,7 @@ struct Start<'a> {
 
 /// How long the card counts down before the next episode starts.
 const UP_SECS: i64 = 10;
-const MPEG_TS_PROBE: &str = "Experimental MPEG-2 container playback";
+const MPEG_TS: &str = "MPEG-2 container remux";
 
 fn preroll_ready([audio, video]: [i64; 2], has_audio: bool, fed_video: bool, at_limit: bool) -> bool {
     (video >= 700_000_000 && (!has_audio || audio >= 300_000_000)) || (fed_video && at_limit)
@@ -112,14 +112,16 @@ fn foreground() {
 }
 
 /// The server's HLS stream as a run: a thread carries what `read` finds into a queue.
-fn hls_run(url: &str, skip_s: f64) -> Run {
+fn hls_run(url: &str, skip_s: f64, container: bool) -> Run {
     let q = Queue::new(12 * 1024 * 1024);
-    let reader = read(url, skip_s);
+    let reader = read_mode(url, skip_s, container);
     let out = q.clone();
     std::thread::spawn(move || {
         while !out.is_closed() {
-            let Ok(m) = reader.rx.recv_timeout(Duration::from_millis(100)) else {
-                continue;
+            let m = match reader.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(m) => m,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             };
             let ok = match m {
                 Msg::Streams(Some(v), a) => out.push(Feed::Streams {
@@ -128,6 +130,7 @@ fn hls_run(url: &str, skip_s: f64) -> Run {
                     dv: None,
                 }),
                 Msg::Streams(None, _) => out.push(Feed::End("The server sent no supported video stream.".into())),
+                Msg::Base(b) => out.push(Feed::Base(b)),
                 Msg::Au(a) => out.push(Feed::Au(a)),
                 Msg::End(e) => out.push(Feed::End(e)),
             };
@@ -151,6 +154,13 @@ impl Player {
             Source::Server("Direct Play is off in this profile")
         } else {
             match self.open_file(g, it, &mut osd) {
+                Ok(Some(d))
+                    if mode != 2
+                        && matches!(&it.backend, Backend::Jellyfin(_))
+                        && d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2) =>
+                {
+                    Source::Server(MPEG_TS)
+                }
                 Ok(Some(d)) => Source::File(d),
                 Ok(None) => return (it.resume, After::Stopped),
                 Err((_, why)) if mode == 2 => {
@@ -203,6 +213,8 @@ impl Player {
                     log(&format!("film: the server converts it from here: {why}"));
                     src = Source::Server(reason);
                     events[0].clear();
+                    events[1].clear();
+                    choice.init = false;
                     (choice.sub, at, fresh) = (choice.sub.filter(|s| s.server), t, true);
                 }
                 Vod::Exit(pos, true) => break (pos, After::Finished),
@@ -294,124 +306,6 @@ impl Player {
                 return Vod::Exit(at, false);
             }
             vframe(g, osd, at / TICKS, false, None, Over::default());
-        }
-    }
-
-    /// A bounded proof of concept: feed an unmodified server TS container to Starfish.
-    /// Do not change the resume point, or claim support for seek/subtitles until the TV proves it can play.
-    fn ts_probe(&self, g: &Gfx, osd: &mut Osd, it: &Item, at: i64, audio: Option<i64>) -> Vod {
-        let (url, skip) = film::hls_url(it, at, audio);
-        let url = url.replace("&VideoCodec=h264,hevc", "&VideoCodec=mpeg2video");
-        let reader = read_mode(&url, skip as f64 / TICKS as f64, true);
-        let window = match self.window() {
-            Ok(w) => w,
-            Err(e) => return self.vod_fail(g, osd, &e, at),
-        };
-        *ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let smp = &self.smp.fresh();
-        let p = cstr(&payload_ts(APP, &window.0.to_string_lossy()));
-        log(&format!("TS probe: Load {}", p.to_string_lossy()));
-        if unsafe { (smp.load)(smp.obj, p.as_ptr(), on_event) } & 0xff == 0 {
-            smp.retire();
-            return self.vod_fail(g, osd, "The TV refused the TS container.", at);
-        }
-        foreground();
-        let mut src = Rect {
-            x: 0,
-            y: 0,
-            w: 720,
-            h: 480,
-        };
-        let mut dst = Rect {
-            x: 0,
-            y: 0,
-            w: 1920,
-            h: 1080,
-        };
-        let placed = unsafe { (self.place)(window.0.as_ptr(), &mut src, &mut dst) };
-        log(&format!("TS probe: window placed ({placed})"));
-        let began = Instant::now();
-        let mut playing = None::<Instant>;
-        let mut pending = None::<Au>;
-        let mut bytes = 0usize;
-        let mut refused = 0;
-        let mut last_report = Instant::now();
-        let result = loop {
-            if matches!(fkey(), Some(Fk::Back | Fk::Stop)) {
-                break Ok(());
-            }
-            if let Some(e) = ERROR.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                break Err(e);
-            }
-            if playing.is_some_and(|t| t.elapsed() >= Duration::from_secs(30)) {
-                break Ok(());
-            }
-            let loaded = unsafe { (smp.loaded)(smp.obj) } & 0xff != 0;
-            if loaded && playing.is_none() && bytes > 0 {
-                let ok = unsafe { (smp.play)(smp.obj) } & 0xff;
-                log(&format!("TS probe: Play {ok}, after {bytes} bytes"));
-                if ok == 0 {
-                    break Err("The TV refused to play the TS container.".into());
-                }
-                playing = Some(Instant::now());
-                osd.finish_opening();
-                osd.say(g, None);
-            }
-            if playing.is_none() && began.elapsed() > Duration::from_secs(25) {
-                break Err("TS container initialization timed out.".into());
-            }
-            if pending.is_none() {
-                match reader.rx.try_recv() {
-                    Ok(Msg::Au(a)) => pending = Some(a),
-                    Ok(Msg::End(e)) => break Err(e),
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err("The TS reader stopped.".into()),
-                    _ => {}
-                }
-            }
-            if let Some(a) = &pending {
-                match smp.feed_data(&a.data, 0, 0) {
-                    Fed::Ok => {
-                        bytes += a.data.len();
-                        pending = None;
-                    }
-                    Fed::Full => {}
-                    Fed::Refused(e) => {
-                        refused += 1;
-                        if refused <= 5 {
-                            log(&format!("TS probe: Feed refused {e:?}, loaded={loaded}"));
-                        }
-                        if loaded && refused > 50 {
-                            break Err(format!("The TV rejected TS container data: {e}"));
-                        }
-                    }
-                }
-            }
-            if last_report.elapsed() >= Duration::from_secs(5) {
-                log(&format!("TS probe: {bytes} bytes accepted, loaded={loaded}"));
-                last_report = Instant::now();
-            }
-            let loading = playing.is_none().then_some(Loading {
-                stage: "Testing native MPEG-TS playback",
-                full: true,
-            });
-            vframe(
-                g,
-                osd,
-                at / TICKS,
-                false,
-                None,
-                Over {
-                    loading,
-                    ..Over::default()
-                },
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        smp.retire();
-        log(&format!("TS probe: finished after {bytes} bytes, {result:?}"));
-        match result {
-            Ok(()) => Vod::Exit(at, false),
-            Err(e) => self.vod_fail(g, osd, &e, at),
         }
     }
 
@@ -561,21 +455,9 @@ impl Player {
                 choice.second.map(|s| s.index)
             ));
         }
-        if let Source::File(d) = src {
-            if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2) {
-                return Vod::Server(start, MPEG_TS_PROBE, "MPEG-2 needs a native container pipeline".into());
-            }
-        }
-        if matches!(src, Source::Server(MPEG_TS_PROBE)) {
-            if matches!(&it.backend, Backend::Jellyfin(_)) {
-                return self.ts_probe(g, osd, it, start, choice.audio);
-            }
-            return self.vod_fail(
-                g,
-                osd,
-                "The MPEG-2 container experiment currently needs Jellyfin.",
-                start,
-            );
+        let container = matches!(src, Source::Server(MPEG_TS));
+        if direct && let Source::File(d) = src && d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2) {
+            return Vod::Server(start, MPEG_TS, "MPEG-2 needs a native container remux".into());
         }
         let mut loading = None;
         let fetch = |sel: SubSel, save: bool| {
@@ -633,10 +515,17 @@ impl Player {
             }
             Source::Server(_) => {
                 let (url, skip) = film::hls_url(it, start, choice.audio);
-                hls_run(&url, skip as f64 / TICKS as f64)
+                let url = if container {
+                    url.replace("&VideoCodec=h264,hevc", "&VideoCodec=mpeg2video")
+                        .replace("&BreakOnNonKeyFrames=true", "&BreakOnNonKeyFrames=false")
+                } else {
+                    url
+                };
+                hls_run(&url, skip as f64 / TICKS as f64, container)
             }
         };
         let t = Instant::now();
+        let mut origin = start;
         let (video, audio, dv) = loop {
             if matches!(fkey(), Some(Fk::Back | Fk::Stop)) {
                 return Vod::Exit(start, false);
@@ -647,6 +536,7 @@ impl Player {
                     audio,
                     dv,
                 }) => break (v, audio, dv),
+                Some(Feed::Base(b)) => origin = b / 100,
                 Some(Feed::End(e)) if direct => return Vod::Server(start, "The file could not be read", e),
                 Some(Feed::End(e)) => return self.vod_fail(g, osd, &e, start),
                 _ => {}
@@ -680,17 +570,15 @@ impl Player {
                 },
             );
         };
-        if video == Codec::Mpeg2 {
+        if video == Codec::Mpeg2 && !container {
             drop(run);
             if matches!(&it.backend, Backend::Jellyfin(_)) {
-                return self.ts_probe(g, osd, it, start, choice.audio);
+                return Vod::Server(start, MPEG_TS, "MPEG-2 needs a native container remux".into());
             }
-            return self.vod_fail(
-                g,
-                osd,
-                "The MPEG-2 container experiment currently needs Jellyfin.",
-                start,
-            );
+            return self.vod_fail(g, osd, "MPEG-2 container playback currently needs Jellyfin.", start);
+        }
+        if container && video != Codec::Mpeg2 {
+            return self.vod_fail(g, osd, "The server did not preserve the MPEG-2 video.", start);
         }
         log(&format!("film: video {video:?}, audio {audio:?}, dolby vision {dv:?}"));
         *ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -709,26 +597,30 @@ impl Player {
             Source::Server(_) => None,
         };
         log(&format!("film: decoder source size {size:?}"));
-        let p = cstr(&payload_dv(
-            APP,
-            &window.0.to_string_lossy(),
-            video,
-            audio,
-            profile,
-            size,
-        ));
-        if video == Codec::Mpeg2 {
-            log(&format!("film: MPEG-2 Load payload {}", p.to_string_lossy()));
+        let p = cstr(&if container {
+            payload_ts(APP, &window.0.to_string_lossy(), audio)
+        } else {
+            payload_dv(APP, &window.0.to_string_lossy(), video, audio, profile, size)
+        });
+        if container {
+            log(&format!("film: TS container Load {}", p.to_string_lossy()));
+            SIZE.store(720 << 16 | 480, Ordering::SeqCst);
         }
         if unsafe { (smp.load)(smp.obj, p.as_ptr(), on_event) } & 0xff == 0 {
             return self.or_server(g, osd, direct, "The TV's player refused the video.", start);
         }
         foreground();
         let t = Instant::now();
+        let mut pending = None::<Au>;
+        let mut preloaded = None::<i64>;
+        let mut preload_full = false;
         while unsafe { (smp.loaded)(smp.obj) } & 0xff == 0 {
             let k = fkey();
             let err = ERROR.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if t.elapsed() > Duration::from_secs(10) || err.is_some() || matches!(k, Some(Fk::Back | Fk::Stop)) {
+            if t.elapsed() > Duration::from_secs(if container { 25 } else { 10 })
+                || err.is_some()
+                || matches!(k, Some(Fk::Back | Fk::Stop))
+            {
                 smp.retire();
                 return match k {
                     Some(Fk::Back | Fk::Stop) => Vod::Exit(start, false),
@@ -737,6 +629,29 @@ impl Player {
                         self.or_server(g, osd, direct, &why, start)
                     }
                 };
+            }
+            if container {
+                if pending.is_none() {
+                    match run.q.try_pop() {
+                        Some(Feed::Au(a)) => pending = Some(a),
+                        Some(Feed::Base(b)) => origin = b / 100,
+                        Some(Feed::End(e)) => {
+                            smp.retire();
+                            return self.vod_fail(g, osd, &e, start);
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(a) = &pending {
+                    match smp.feed_data(&a.data, 0, 0) {
+                        Fed::Ok => {
+                            preloaded = Some(a.pts_ns);
+                            pending = None;
+                        }
+                        Fed::Full => preload_full = preloaded.is_some(),
+                        Fed::Refused(_) => {}
+                    }
+                }
             }
             let loading = Some(Loading {
                 stage: "Starting the TV's player",
@@ -754,7 +669,9 @@ impl Player {
                 },
             );
         }
-        SIZE.store(1920 << 16 | 1080, Ordering::SeqCst);
+        if !container {
+            SIZE.store(1920 << 16 | 1080, Ordering::SeqCst);
+        }
         let place = |size: u32| {
             let mut src = Rect {
                 x: 0,
@@ -775,10 +692,10 @@ impl Player {
         let mut placed = place(SIZE.load(Ordering::SeqCst));
 
         let mut clock = Clock::default();
-        let (mut pending, mut refused) = (None::<crate::ts::Au>, 0);
-        let (mut last, mut tick) = ([0i64; 2], Instant::now());
+        let mut refused = 0;
+        let (mut last, mut tick) = ([preloaded.unwrap_or(0); 2], Instant::now());
         // The pipeline's own buffer filled with pictures: a very high bit rate reaches that before 0.7 s of them.
-        let (mut video_full, mut fed_video) = (false, false);
+        let (mut video_full, mut fed_video) = (preload_full, preloaded.is_some());
         let (mut paused, mut eof) = (false, false);
         let mut seek: Option<(i64, Instant)> = None;
         let mut menu: Option<Menu> = None;
@@ -806,7 +723,6 @@ impl Player {
             }
         };
         // The time in the file of the run's time 0: what was asked for, then the keyframe it began on.
-        let mut origin = start;
         let mut ass: Option<Ass> = None;
         let mut ass_layer = AssLayer::default();
         let (mut ass_off, mut last_ass) = ((0, 0), Instant::now());
@@ -1290,13 +1206,22 @@ impl Player {
                     },
                 };
                 // Never more than AHEAD_NS past the playhead, which stands still while paused.
-                if au.pts_ns > clock.now().as_nanos() as i64 + AHEAD_NS {
+                if au.pts_ns > clock.now().as_nanos() as i64 + AHEAD_NS && (!container || fed_video) {
                     pending = Some(au);
                     break;
                 }
-                match smp.feed(&au) {
+                let fed = if container {
+                    smp.feed_data(&au.data, 0, 0)
+                } else {
+                    smp.feed(&au)
+                };
+                match fed {
                     Fed::Ok => {
-                        last[au.video as usize] = au.pts_ns;
+                        if container {
+                            last = [au.pts_ns; 2];
+                        } else {
+                            last[au.video as usize] = au.pts_ns;
+                        }
                         fed_video |= au.video;
                     }
                     Fed::Full => {
@@ -1319,7 +1244,11 @@ impl Player {
             }
             // A packet past the read-ahead cap can sit in front of the video needed for preroll.
             let at_limit = eof || pending.as_ref().is_some_and(|au| au.pts_ns > AHEAD_NS);
-            let enough = preroll_ready(last, audio.is_some(), fed_video, at_limit);
+            let enough = if container {
+                fed_video && (last[1] >= 300_000_000 || at_limit)
+            } else {
+                preroll_ready(last, audio.is_some(), fed_video, at_limit)
+            };
             if !clock.running() && !paused && (enough || video_full) {
                 clock.run();
                 let ok = unsafe { (smp.play)(smp.obj) } & 0xff;
@@ -1330,7 +1259,7 @@ impl Player {
             }
             // LG made no write to its ES renderer: its DD+ route is not in pass-through on this output (TV speakers, or
             // a receiver without DD+). Start again without the carrier.
-            if clock.running() && !paused && lossless::silent_route((clock.now().as_millis() as i64 * 24 / 1000) as i32)
+            if !container && clock.running() && !paused && lossless::silent_route((clock.now().as_millis() as i64 * 24 / 1000) as i32)
             {
                 log("film: the receiver link did not take the carrier; starting again without it");
                 smp.retire();

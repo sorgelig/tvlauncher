@@ -63,6 +63,64 @@ pub struct Demux {
 
 const PTS_WRAP: u64 = 1 << 33;
 
+/// Read the transport clock without modifying the multiplexed stream.
+#[derive(Default)]
+pub struct TransportClock {
+    pid: Option<u16>,
+    base: u64,
+    last: i64,
+}
+
+impl TransportClock {
+    pub fn stamp(&mut self, data: &[u8]) -> i64 {
+        for p in data.as_chunks::<188>().0 {
+            if p[0] != 0x47 || p[3] & 0x20 == 0 || p[4] < 7 || p[5] & 0x10 == 0 {
+                continue;
+            }
+            let pid = (u16::from(p[1] & 0x1f) << 8) | u16::from(p[2]);
+            let pcr = (u64::from(p[6]) << 25)
+                | (u64::from(p[7]) << 17)
+                | (u64::from(p[8]) << 9)
+                | (u64::from(p[9]) << 1)
+                | (u64::from(p[10]) >> 7);
+            if self.pid.is_none() {
+                self.pid = Some(pid);
+                self.base = pcr;
+            }
+            if self.pid == Some(pid) {
+                let d = pcr.wrapping_sub(self.base) % PTS_WRAP;
+                if d < PTS_WRAP / 2 {
+                    self.last = self.last.max(d as i64 * 100_000 / 9);
+                }
+            }
+        }
+        self.last
+    }
+}
+
+#[test]
+fn transport_clock_handles_wrap_and_other_pids() {
+    fn packet(pid: u16, pcr: u64) -> [u8; 188] {
+        let mut p = [0xff; 188];
+        p[0] = 0x47;
+        p[1] = (pid >> 8) as u8;
+        p[2] = pid as u8;
+        p[3] = 0x20;
+        p[4] = 183;
+        p[5] = 0x10;
+        p[6] = (pcr >> 25) as u8;
+        p[7] = (pcr >> 17) as u8;
+        p[8] = (pcr >> 9) as u8;
+        p[9] = (pcr >> 1) as u8;
+        p[10] = (pcr << 7) as u8;
+        p
+    }
+    let mut c = TransportClock::default();
+    assert_eq!(c.stamp(&packet(256, PTS_WRAP - 45_000)), 0);
+    assert_eq!(c.stamp(&packet(257, 900_000)), 0);
+    assert_eq!(c.stamp(&packet(256, 45_000)), 1_000_000_000);
+}
+
 impl Demux {
     pub fn push(&mut self, chunk: &[u8], out: &mut Vec<Out>) {
         self.carry.extend_from_slice(chunk);
