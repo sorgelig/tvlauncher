@@ -189,7 +189,7 @@ enum Mode {
     Browse,
     Search,
     Menu(Menu),
-    Recent(recent::Panel),
+    Recent(Box<recent::Panel>),
     Picker(Box<accounts::Picker>),
     /// Moving an app within its row; holds the order from before, for Back.
     Moving(Vec<String>),
@@ -3792,7 +3792,7 @@ impl App {
                     }
                     if self.manager() && !repeat && self.tab.is_empty() {
                         let apps = self.all_apps().map(|i| (i.id.clone(), i.icons.clone())).collect();
-                        self.mode = Mode::Recent(recent::Panel::new(self.luna.clone(), self.wake, apps));
+                        self.mode = Mode::Recent(Box::new(recent::Panel::new(self.luna.clone(), self.wake, apps)));
                         return true;
                     }
                     return self.luna.root.is_empty() && !crate::lifecycle::exit_on_home();

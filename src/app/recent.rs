@@ -483,8 +483,10 @@ mod tests {
 
     #[test]
     fn dismiss_before_preparation_finishes_stays_hidden() {
-        let mut slide = Slide::default();
-        slide.closing = true;
+        let mut slide = Slide {
+            closing: true,
+            ..Slide::default()
+        };
         assert!(!slide.advance(0.1));
         assert!(slide.finished());
         assert_eq!(slide.visible(), 0.0);
