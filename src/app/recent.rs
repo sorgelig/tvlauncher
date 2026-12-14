@@ -13,6 +13,18 @@ const RUNNING: &str = "luna://com.webos.applicationManager/running";
 const CLOSE: &str = "luna://com.webos.applicationManager/closeByAppId";
 const KILL: &str = "luna://com.palm.webappmanager/killApp";
 
+const VISIBLE_CARDS: usize = 5;
+const CARD_W: f32 = 288.0;
+const CARD_H: f32 = 162.0;
+const CARD_PITCH: f32 = 328.0;
+
+/// The focused card always belongs to the fully visible window.
+fn window_start(count: usize, focus: usize) -> usize {
+    focus
+        .saturating_sub(VISIBLE_CARDS / 2)
+        .min(count.saturating_sub(VISIBLE_CARDS))
+}
+
 fn safe(id: &str) -> bool {
     !id.is_empty()
         && !matches!(
@@ -229,17 +241,47 @@ impl Panel {
         if self.items.is_empty() {
             return;
         }
-        let start = self.focus.app.saturating_sub(3);
-        for (i, it) in self.items.iter_mut().enumerate().skip(start).take(4) {
-            it.focus = f32::from(!self.focus.footer && i == self.focus.app);
-            g.card(
-                it,
-                (320.0, 180.0),
-                MARGIN + (i - start) as f32 * 360.0,
-                y + 100.0,
-                1.0,
-                0.0,
-            );
+        let count = self.items.len();
+        let start = window_start(count, self.focus.app);
+        let end = (start + VISIBLE_CARDS).min(count);
+        // Center the five full cards when scrolling, leaving a 56px peek at either edge.
+        let row_x = if count > VISIBLE_CARDS {
+            (W - CARD_W - CARD_PITCH * (VISIBLE_CARDS - 1) as f32) / 2.0
+        } else {
+            MARGIN
+        };
+        let clip = Rect {
+            x: 64,
+            y: (y + 72.0) as i32,
+            w: W as i32 - 128,
+            h: 260,
+        };
+        let clipped = unsafe { SDL_RenderSetClipRect(g.ren, &clip) == 0 };
+        let (first, last) = if clipped {
+            (start.saturating_sub(1), (end + 1).min(count))
+        } else {
+            (start, end)
+        };
+        // Paint the focused card last so its border and shadow stay above its neighbors.
+        for focused in [false, true] {
+            for (i, it) in self.items.iter_mut().enumerate().take(last).skip(first) {
+                let active = !self.focus.footer && i == self.focus.app;
+                if active != focused {
+                    continue;
+                }
+                it.focus = f32::from(active);
+                g.card(
+                    it,
+                    (CARD_W, CARD_H),
+                    row_x + (i as f32 - start as f32) * CARD_PITCH,
+                    y + 100.0,
+                    1.0,
+                    0.0,
+                );
+            }
+        }
+        if clipped {
+            unsafe { SDL_RenderSetClipRect(g.ren, std::ptr::null()) };
         }
         let selected = self.focus.footer;
         let x = W - MARGIN - button_w;
@@ -268,6 +310,23 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carousel_window_keeps_focus_fully_visible() {
+        for count in 1..=30 {
+            for focus in 0..count {
+                let start = window_start(count, focus);
+                assert!(start <= focus);
+                assert!(focus < start + VISIBLE_CARDS);
+                assert!(start <= count.saturating_sub(VISIBLE_CARDS));
+            }
+        }
+        assert_eq!(window_start(0, 0), 0);
+        assert_eq!(window_start(5, 4), 0);
+        assert_eq!(window_start(9, 0), 0);
+        assert_eq!(window_start(9, 4), 2);
+        assert_eq!(window_start(9, 8), 4);
+    }
 
     #[test]
     fn footer_focus_preserves_app_selection() {
