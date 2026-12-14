@@ -229,6 +229,8 @@ impl Gfx {
                 it.app_face = app_face(&s, it.icon_src, it.color).and_then(|face| Tex::new(self.ren, &face));
                 if let Some(face) = &it.app_face {
                     unsafe { SDL_SetTextureBlendMode(face.ptr(), BLENDMODE_BLEND) };
+                } else {
+                    log(&format!("app face fallback: {}: {}", it.id, error()));
                 }
             }
             Tex::new(self.ren, &s)
@@ -418,6 +420,12 @@ pub fn blur(s: &Surf) -> Option<Surf> {
 fn app_face(src: &Surf, crop: Option<Rect>, bg: Color) -> Option<Surf> {
     const CW: i32 = 512;
     const CH: i32 = 288;
+    // SDL cannot scale/blend every source format directly (notably indexed PNGs).
+    // Convert first, preserving pixel alpha and any transparent color key.
+    let src = Surf(unsafe { SDL_ConvertSurfaceFormat(src.0, PIXELFORMAT_ARGB8888, 0) });
+    if src.0.is_null() {
+        return None;
+    }
     let (iw, ih) = crop.map_or_else(|| src.size(), |r| (r.w, r.h));
     if iw <= 0 || ih <= 0 {
         return None;
@@ -583,6 +591,38 @@ mod tests {
         assert_eq!(px[144 * stride + 256], 0xFF00_FF00);
         assert_eq!(px[144 * stride + 10], 0xFFFF_0000);
         assert_eq!(px[0] >> 24, 0);
+    }
+
+    #[test]
+    fn app_face_accepts_non_argb_source() {
+        // SDL_PIXELFORMAT_RGB24: RGB bytes without an alpha channel.
+        let src = Surf(unsafe { SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 24, 0x1710_1803) });
+        assert!(!src.0.is_null());
+        let stride = unsafe { (*src.0).pitch as usize };
+        let px = unsafe { std::slice::from_raw_parts_mut((*src.0).pixels.cast::<u8>(), stride * 8) };
+        for row in px.chunks_exact_mut(stride) {
+            for pixel in row[..24].chunks_exact_mut(3) {
+                pixel.copy_from_slice(&[0, 255, 0]);
+            }
+        }
+        let face = app_face(&src, None, rgb(255, 0, 0)).expect("composited RGB24 app");
+        let stride = unsafe { (*face.0).pitch as usize / 4 };
+        let px = unsafe { std::slice::from_raw_parts((*face.0).pixels as *const u32, stride * 288) };
+        assert_eq!(px[144 * stride + 256], 0xFF00_FF00);
+        assert_eq!(px[144 * stride + 10], 0xFFFF_0000);
+    }
+
+    #[test]
+    fn app_face_preserves_transparent_logo_background() {
+        let src = Surf(unsafe { SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, PIXELFORMAT_ARGB8888) });
+        assert!(!src.0.is_null());
+        let stride = unsafe { (*src.0).pitch as usize / 4 };
+        let px = unsafe { std::slice::from_raw_parts_mut((*src.0).pixels as *mut u32, stride * 8) };
+        px.fill(0x0000_FF00);
+        let face = app_face(&src, None, rgb(255, 0, 0)).expect("composited transparent app");
+        let stride = unsafe { (*face.0).pitch as usize / 4 };
+        let px = unsafe { std::slice::from_raw_parts((*face.0).pixels as *const u32, stride * 288) };
+        assert_eq!(px[144 * stride + 256], 0xFFFF_0000);
     }
 
     #[test]
