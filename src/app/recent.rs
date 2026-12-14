@@ -25,6 +25,14 @@ fn window_start(count: usize, focus: usize) -> usize {
         .min(count.saturating_sub(VISIBLE_CARDS))
 }
 
+/// Include the clipped neighbors on both sides while the window is moving.
+fn visible_range(count: usize, scroll: f32) -> std::ops::Range<usize> {
+    let pos = scroll / CARD_PITCH;
+    let first = (pos.floor() as usize).saturating_sub(1);
+    let last = (pos.ceil() as usize + VISIBLE_CARDS + 1).min(count);
+    first.min(last)..last
+}
+
 fn safe(id: &str) -> bool {
     !id.is_empty()
         && !matches!(
@@ -138,6 +146,8 @@ pub(super) struct Panel {
     icons: HashMap<String, Vec<String>>,
     items: Vec<Item>,
     focus: Focus,
+    scroll: f32,
+    footer_focus: f32,
     rx: Option<Receiver<Response>>,
     failed: bool,
 }
@@ -150,6 +160,8 @@ impl Panel {
             icons,
             items: vec![],
             focus: Focus::default(),
+            scroll: 0.0,
+            footer_focus: 0.0,
             rx: None,
             failed: false,
         };
@@ -180,8 +192,21 @@ impl Panel {
                 self.items = cards(&v, &self.icons);
                 self.focus.app = self.focus.app.min(self.items.len().saturating_sub(1));
                 self.focus.footer = false;
+                self.scroll = window_start(self.items.len(), self.focus.app) as f32 * CARD_PITCH;
             }
         }
+    }
+
+    /// Use the same scroll and focus easing as the Home rows.
+    pub(super) fn animate(&mut self, dt: f32) -> bool {
+        let target = window_start(self.items.len(), self.focus.app) as f32 * CARD_PITCH;
+        let mut anim = ease(&mut self.scroll, target, dt, 12.0);
+        anim |= ease(&mut self.footer_focus, f32::from(self.focus.footer), dt, 14.0);
+        for (i, it) in self.items.iter_mut().enumerate() {
+            let active = !self.focus.footer && i == self.focus.app;
+            anim |= ease(&mut it.focus, f32::from(active), dt, 14.0);
+        }
+        anim
     }
 
     /// Down enters the footer; Up returns to the same card before it can close an app.
@@ -257,23 +282,23 @@ impl Panel {
             h: 260,
         };
         let clipped = unsafe { SDL_RenderSetClipRect(g.ren, &clip) == 0 };
-        let (first, last) = if clipped {
-            (start.saturating_sub(1), (end + 1).min(count))
+        let (range, scroll) = if clipped {
+            (visible_range(count, self.scroll), self.scroll)
         } else {
-            (start, end)
+            (start..end, start as f32 * CARD_PITCH)
         };
-        // Paint the focused card last so its border and shadow stay above its neighbors.
-        for focused in [false, true] {
-            for (i, it) in self.items.iter_mut().enumerate().take(last).skip(first) {
+        // Match Home: draw inactive cards, then shrinking cards, then the focused card.
+        for pass in 0..3 {
+            for (i, it) in self.items.iter_mut().enumerate().take(range.end).skip(range.start) {
                 let active = !self.focus.footer && i == self.focus.app;
-                if active != focused {
+                let own = if active { 2 } else { i32::from(it.focus > 0.01) };
+                if own != pass {
                     continue;
                 }
-                it.focus = f32::from(active);
                 g.card(
                     it,
                     (CARD_W, CARD_H),
-                    row_x + (i as f32 - start as f32) * CARD_PITCH,
+                    row_x + i as f32 * CARD_PITCH - scroll,
                     y + 100.0,
                     1.0,
                     0.0,
@@ -283,24 +308,19 @@ impl Panel {
         if clipped {
             unsafe { SDL_RenderSetClipRect(g.ren, std::ptr::null()) };
         }
-        let selected = self.focus.footer;
+        let mix = |a: Color, b: Color| {
+            let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * self.footer_focus) as u8;
+            rgb(channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b))
+        };
         let x = W - MARGIN - button_w;
-        g.rounded(
-            x,
-            footer_y,
-            button_w,
-            button_h,
-            24.0,
-            if selected { WHITE } else { BG },
-            1.0,
-        );
+        g.rounded(x, footer_y, button_w, button_h, 24.0, mix(BG, WHITE), 1.0);
         let text = g.text(g.f_label, "Close all", 0);
         if let Some(t) = &text {
             g.put(
                 Some(t),
                 x + (button_w - t.w as f32) / 2.0,
                 footer_y + (button_h - t.h as f32) / 2.0,
-                if selected { BLACK } else { TEXT },
+                mix(TEXT, BLACK),
                 1.0,
             );
         }
@@ -326,6 +346,17 @@ mod tests {
         assert_eq!(window_start(9, 0), 0);
         assert_eq!(window_start(9, 4), 2);
         assert_eq!(window_start(9, 8), 4);
+    }
+
+    #[test]
+    fn animated_window_keeps_entering_and_leaving_neighbors() {
+        assert_eq!(visible_range(10, 0.0), 0..6);
+        assert_eq!(visible_range(10, CARD_PITCH * 0.5), 0..7);
+        assert_eq!(visible_range(10, CARD_PITCH * 2.0), 1..8);
+        assert_eq!(visible_range(10, CARD_PITCH * 2.5), 1..9);
+        assert_eq!(visible_range(10, CARD_PITCH * 5.0), 4..10);
+        assert_eq!(visible_range(3, 0.0), 0..3);
+        assert_eq!(visible_range(0, 0.0), 0..0);
     }
 
     #[test]

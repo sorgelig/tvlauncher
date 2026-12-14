@@ -2290,6 +2290,9 @@ impl App {
         if let Some(s) = self.search.as_mut().filter(|_| matches!(self.mode, Mode::Search)) {
             anim |= s.animate(dt);
         }
+        if let Mode::Recent(panel) = &mut self.mode {
+            anim |= panel.animate(dt);
+        }
         self.animating = anim || self.ok_down.is_some();
         if self.hint_options.is_none() {
             self.hint_options = self.g.text(self.g.f_label, "Hold OK for app options", 0);
