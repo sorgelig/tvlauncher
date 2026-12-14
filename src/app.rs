@@ -58,8 +58,8 @@ const APP_COLS: usize = 6;
 const APP_ROWS_VISIBLE: usize = 2;
 const APP_PITCH: f32 = 144.0 + 76.0;
 
-fn row_slots(row: usize, count: usize) -> usize {
-    if row == APPS {
+fn row_slots(row: usize, count: usize, single_row: bool) -> usize {
+    if row == APPS && !single_row {
         count.div_ceil(APP_COLS)
     } else {
         usize::from(count != 0)
@@ -1111,7 +1111,13 @@ impl App {
             .filter(|e| !kid || e.act != Act::JfPlayer)
             .chain(audio)
             .collect();
-        let mut home: Vec<_> = tabs.into_iter().chain(rows).collect();
+        let mut home: Vec<_> = vec![entry(
+            Act::AppsLayout,
+            "Multi-row Apps",
+            "Wrap apps into rows of six instead of scrolling horizontally.",
+            Value::Switch(!self.prefs.apps_single_row),
+        )];
+        home.extend(tabs.into_iter().chain(rows));
         if !kid {
             let name = crate::lang::name(&self.prefs.lib_lang);
             home.push(entry(
@@ -1717,10 +1723,10 @@ impl App {
         let before: usize = self.rows[..r]
             .iter()
             .enumerate()
-            .map(|(i, row)| row_slots(i, row.items.len()))
+            .map(|(i, row)| row_slots(i, row.items.len(), self.prefs.apps_single_row))
             .sum();
         before
-            + if r == APPS {
+            + if r == APPS && !self.prefs.apps_single_row {
                 (self.rows[r].col / APP_COLS).saturating_sub(APP_ROWS_VISIBLE - 1)
             } else {
                 0
@@ -1749,7 +1755,7 @@ impl App {
     fn settle(&mut self) {
         self.row_scroll = self.vpos(self.cur_row) as f32;
         for (r, row) in self.rows.iter_mut().enumerate() {
-            row.scroll = if r == APPS {
+            row.scroll = if r == APPS && !self.prefs.apps_single_row {
                 0.0
             } else {
                 row.col as f32 * (card_size(r).0 + GAP)
@@ -2260,7 +2266,7 @@ impl App {
             }
         }
         for (r, row) in self.rows.iter_mut().enumerate() {
-            let x = if r == APPS {
+            let x = if r == APPS && !self.prefs.apps_single_row {
                 0.0
             } else {
                 row.col as f32 * (card_size(r).0 + GAP)
@@ -2491,10 +2497,10 @@ impl App {
         let mut tops = vec![];
         let mut at = 0.0;
         for (r, row) in self.rows.iter().enumerate() {
-            let slots = row_slots(r, row.items.len());
+            let slots = row_slots(r, row.items.len(), self.prefs.apps_single_row);
             for line in 0..slots {
                 tops.push(at);
-                at += if r == APPS && line + 1 < slots {
+                at += if r == APPS && !self.prefs.apps_single_row && line + 1 < slots {
                     APP_PITCH
                 } else {
                     row_height(r)
@@ -2517,12 +2523,12 @@ impl App {
                 continue;
             }
             let start = pos;
-            let slots = row_slots(r, row.items.len());
+            let slots = row_slots(r, row.items.len(), self.prefs.apps_single_row);
             pos += slots;
             let group_y = ROW_Y + tops[start] - scroll_px;
             // When scrolling inside Apps, keep its single heading at the top of
             // the visible grid, not above the screen with the earlier lines.
-            let ry = if r == APPS && self.cur_row == APPS {
+            let ry = if r == APPS && !self.prefs.apps_single_row && self.cur_row == APPS {
                 group_y.max(ROW_Y)
             } else {
                 group_y
@@ -2558,7 +2564,7 @@ impl App {
             for pass in 0..3 {
                 for (i, it) in row.items.iter_mut().enumerate() {
                     let size = card_size(r);
-                    let (x, y, alpha) = if r == APPS {
+                    let (x, y, alpha) = if r == APPS && !self.prefs.apps_single_row {
                         let line = i / APP_COLS;
                         let slot = start + line;
                         let y = ROW_Y + tops[slot] - scroll_px + LABEL_H;
@@ -2739,7 +2745,7 @@ impl App {
             return;
         }
         let row = &mut self.rows[self.cur_row];
-        if self.cur_row == APPS {
+        if self.cur_row == APPS && !self.prefs.apps_single_row {
             if let Some(col) = app_grid_step(row.col, row.items.len(), dx, dy) {
                 row.col = col;
                 return;
@@ -2755,7 +2761,7 @@ impl App {
         }
         if let Some(next) = home_row_step(&self.rows, self.cur_row, dy) {
             self.cur_row = next;
-            if next == APPS {
+            if next == APPS && !self.prefs.apps_single_row {
                 let apps = &mut self.rows[APPS];
                 let line = if dy > 0 { 0 } else { (apps.items.len() - 1) / APP_COLS };
                 apps.col = (line * APP_COLS + apps.col % APP_COLS).min(apps.items.len() - 1);
@@ -3120,6 +3126,12 @@ impl App {
         if act == Act::JfPlayer {
             self.prefs.jf_player = !self.prefs.jf_player;
             self.prefs.save();
+            return self.show_settings();
+        }
+        if act == Act::AppsLayout {
+            self.prefs.apps_single_row = !self.prefs.apps_single_row;
+            self.prefs.save();
+            self.settle();
             return self.show_settings();
         }
         if let Act::Watching(r) = act {
@@ -3566,7 +3578,7 @@ impl App {
             return self.mode = Mode::Browse;
         };
         if !ok && !back {
-            let to = if self.cur_row == APPS {
+            let to = if self.cur_row == APPS && !self.prefs.apps_single_row {
                 app_grid_step(from, row.items.len(), dx, dy)
             } else {
                 from.checked_add_signed(dx as isize).filter(|&i| i < row.items.len())
@@ -4184,11 +4196,13 @@ mod tests {
 
     #[test]
     fn apps_wrap_and_navigate_by_column() {
-        assert_eq!(row_slots(APPS, 0), 0);
-        assert_eq!(row_slots(APPS, 6), 1);
-        assert_eq!(row_slots(APPS, 7), 2);
-        assert_eq!(row_slots(APPS, 14), 3);
-        assert_eq!(row_slots(WATCH, 14), 1);
+        assert_eq!(row_slots(APPS, 0, false), 0);
+        assert_eq!(row_slots(APPS, 6, false), 1);
+        assert_eq!(row_slots(APPS, 7, false), 2);
+        assert_eq!(row_slots(APPS, 14, false), 3);
+        assert_eq!(row_slots(WATCH, 14, false), 1);
+        assert_eq!(row_slots(APPS, 0, true), 0);
+        assert_eq!(row_slots(APPS, 14, true), 1);
         assert_eq!(app_grid_step(0, 14, -1, 0), None);
         assert_eq!(app_grid_step(5, 14, 1, 0), None);
         assert_eq!(app_grid_step(5, 14, 0, 1), Some(11));

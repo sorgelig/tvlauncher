@@ -550,6 +550,8 @@ pub struct Prefs {
     pub order: Vec<String>,
     /// Apps pinned to the Pinned apps row, in the order of that row.
     pub pinned: Vec<String>,
+    /// Keep Apps in a horizontal carousel instead of wrapping into a grid.
+    pub apps_single_row: bool,
     /// Keys (`jf:<id>`, `plex:<server>:<key>`) removed from the Continue watching rows, newest last.
     pub dismissed: Vec<String>,
     pub snoozed: BTreeMap<String, u64>,
@@ -648,6 +650,7 @@ impl Prefs {
             hidden: list("hidden"),
             order: list("order"),
             pinned: list("pinned"),
+            apps_single_row: v["appsSingleRow"].as_bool().unwrap_or(false),
             dismissed: list("dismissed"),
             snoozed: serde_json::from_value(v["snoozed"].clone()).unwrap_or_default(),
             jf_server: v["jfServer"].as_str().map(String::from),
@@ -712,7 +715,7 @@ impl Prefs {
 
     fn write(&self) -> std::io::Result<()> {
         let body =
-            json!({ "hidden": self.hidden, "order": self.order, "pinned": self.pinned, "dismissed": self.dismissed, "snoozed": self.snoozed, "jfServer": self.jf_server, "jfApp": self.jf_app, "plexApp": self.plex_app, "debloat": self.debloat, "tvFavs": self.tv_favs, "tabs": self.tabs, "tabsOff": self.tabs_off, "tabNames": self.tab_names, "rowsOff": self.rows_off, "jfPlayer": self.jf_player, "lossless": self.lossless, "direct": self.direct, "maxMbps": self.max_mbps, "audioLang": self.audio_lang, "subMode": self.sub_mode, "subLang": self.sub_lang, "libSort": self.lib_sort, "libLang": self.lib_lang, "nextEp": self.next_ep, "subSize": self.look.sub_size, "subPos": self.look.sub_pos, "subBg": self.look.sub_bg, "subColor": self.look.sub_color, "skipBy": self.look.skip })
+            json!({ "hidden": self.hidden, "order": self.order, "pinned": self.pinned, "appsSingleRow": self.apps_single_row, "dismissed": self.dismissed, "snoozed": self.snoozed, "jfServer": self.jf_server, "jfApp": self.jf_app, "plexApp": self.plex_app, "debloat": self.debloat, "tvFavs": self.tv_favs, "tabs": self.tabs, "tabsOff": self.tabs_off, "tabNames": self.tab_names, "rowsOff": self.rows_off, "jfPlayer": self.jf_player, "lossless": self.lossless, "direct": self.direct, "maxMbps": self.max_mbps, "audioLang": self.audio_lang, "subMode": self.sub_mode, "subLang": self.sub_lang, "libSort": self.lib_sort, "libLang": self.lib_lang, "nextEp": self.next_ep, "subSize": self.look.sub_size, "subPos": self.look.sub_pos, "subBg": self.look.sub_bg, "subColor": self.look.sub_color, "skipBy": self.look.skip })
                 .to_string();
         let tmp = format!("{}.tmp", self.path);
         std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &self.path))
@@ -748,6 +751,22 @@ mod tests {
         let point = json!({"extraLargeIcon": "/shared/icons/large.png", "icon": "icon.png"});
         assert_eq!(app_icons(&point, "demo.app"), ["/shared/icons/large.png", "icon.png"]);
         assert!(app_icons(&json!({}), "demo.app").is_empty());
+    }
+
+    #[test]
+    fn apps_layout_defaults_to_grid_and_persists() {
+        let dir = std::env::temp_dir().join(format!("tvlauncher-apps-layout-{}", std::process::id()));
+        let root = dir.to_str().unwrap();
+        std::fs::create_dir_all(format!("{root}{DIR}")).unwrap();
+        let mut prefs = Prefs::load(root);
+        assert!(!prefs.apps_single_row);
+        prefs.apps_single_row = true;
+        prefs.write().unwrap();
+        assert!(Prefs::load(root).apps_single_row);
+        prefs.apps_single_row = false;
+        prefs.write().unwrap();
+        assert!(!Prefs::load(root).apps_single_row);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
