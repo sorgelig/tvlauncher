@@ -89,12 +89,43 @@ fn cards(v: &Value, icons: &HashMap<String, Vec<String>>) -> Vec<Item> {
 
 type Response = (Option<Value>, bool);
 
+/// Keep the carousel selection when the footer button receives focus.
+#[derive(Default)]
+struct Focus {
+    app: usize,
+    footer: bool,
+}
+
+impl Focus {
+    /// True when the direction was used for navigation, not to close an app.
+    fn navigate(&mut self, count: usize, dx: i32, dy: i32) -> bool {
+        if count == 0 {
+            return true;
+        }
+        if self.footer {
+            if dy < 0 {
+                self.footer = false;
+            }
+            return dx != 0 || dy != 0;
+        }
+        if dy > 0 {
+            self.footer = true;
+            return true;
+        }
+        if dx != 0 {
+            self.app = self.app.saturating_add_signed(dx as isize).min(count - 1);
+            return true;
+        }
+        false
+    }
+}
+
 pub(super) struct Panel {
     luna: Luna,
     wake: u32,
     icons: HashMap<String, Vec<String>>,
     items: Vec<Item>,
-    sel: usize,
+    focus: Focus,
     rx: Option<Receiver<Response>>,
     failed: bool,
 }
@@ -106,7 +137,7 @@ impl Panel {
             wake,
             icons,
             items: vec![],
-            sel: 0,
+            focus: Focus::default(),
             rx: None,
             failed: false,
         };
@@ -135,26 +166,27 @@ impl Panel {
             self.failed = failed || v.is_none();
             if let Some(v) = v {
                 self.items = cards(&v, &self.icons);
-                self.sel = self.sel.min(self.items.len().saturating_sub(1));
+                self.focus.app = self.focus.app.min(self.items.len().saturating_sub(1));
+                self.focus.footer = false;
             }
         }
     }
 
-    /// The last focus position is Close all, acting only on the displayed list.
+    /// Down enters the footer; Up returns to the same card before it can close an app.
     pub(super) fn key(&mut self, dx: i32, dy: i32, ok: bool, repeat: bool) -> bool {
         if self.rx.is_some() || self.items.is_empty() {
             return false;
         }
-        let count = self.items.len();
-        if dx != 0 {
-            self.sel = self.sel.saturating_add_signed(dx as isize).min(count);
-        } else if dy < 0 && !repeat && self.sel < count {
-            self.request(vec![self.items[self.sel].id.clone()]);
+        if self.focus.navigate(self.items.len(), dx, dy) {
+            return false;
+        }
+        if dy < 0 && !repeat {
+            self.request(vec![self.items[self.focus.app].id.clone()]);
         } else if ok {
-            if self.sel == count {
+            if self.focus.footer {
                 self.request(self.items.iter().map(|it| it.id.clone()).collect());
             } else {
-                self.luna.launch(&self.items[self.sel]);
+                self.luna.launch(&self.items[self.focus.app]);
                 return true;
             }
         }
@@ -182,17 +214,24 @@ impl Panel {
             "Could not complete the request. Back to dismiss or retry."
         } else if self.items.is_empty() {
             "No recent apps"
+        } else if self.focus.footer {
+            "Up: return to apps   OK: close all   Back: dismiss"
         } else {
-            "Left / Right: select   OK: open   Up: close app   Back: dismiss"
+            "Left / Right: select   OK: open   Up: close app   Down: close all   Back: dismiss"
         };
+        let footer_y = y + 340.0;
+        let button_w = 200.0;
+        let button_h = 64.0;
         let hint = g.text(g.f_label, status, 0);
-        g.put(hint.as_ref(), MARGIN, y + 370.0, DIM, 1.0);
+        if let Some(h) = &hint {
+            g.put(Some(h), MARGIN, footer_y + (button_h - h.h as f32) / 2.0, DIM, 1.0);
+        }
         if self.items.is_empty() {
             return;
         }
-        let start = self.sel.min(self.items.len() - 1).saturating_sub(3);
+        let start = self.focus.app.saturating_sub(3);
         for (i, it) in self.items.iter_mut().enumerate().skip(start).take(4) {
-            it.focus = f32::from(i == self.sel);
+            it.focus = f32::from(!self.focus.footer && i == self.focus.app);
             g.card(
                 it,
                 (320.0, 180.0),
@@ -202,23 +241,47 @@ impl Panel {
                 0.0,
             );
         }
-        let selected = self.sel == self.items.len();
-        let x = W - MARGIN - 180.0;
-        g.rounded(x, y + 140.0, 180.0, 72.0, 24.0, if selected { WHITE } else { BG }, 1.0);
+        let selected = self.focus.footer;
+        let x = W - MARGIN - button_w;
+        g.rounded(x, footer_y, button_w, button_h, 24.0, if selected { WHITE } else { BG }, 1.0);
         let text = g.text(g.f_label, "Close all", 0);
-        g.put(
-            text.as_ref(),
-            x + 26.0,
-            y + 156.0,
-            if selected { BLACK } else { TEXT },
-            1.0,
-        );
+        if let Some(t) = &text {
+            g.put(
+                Some(t),
+                x + (button_w - t.w as f32) / 2.0,
+                footer_y + (button_h - t.h as f32) / 2.0,
+                if selected { BLACK } else { TEXT },
+                1.0,
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footer_focus_preserves_app_selection() {
+        let mut f = Focus::default();
+        assert!(f.navigate(5, 1, 0));
+        assert!(f.navigate(5, 1, 0));
+        assert_eq!(f.app, 2);
+        assert!(f.navigate(5, 0, 1));
+        assert!(f.footer);
+        assert!(f.navigate(5, 1, 0));
+        assert_eq!(f.app, 2);
+        assert!(f.navigate(5, 0, -1));
+        assert!(!f.footer);
+        assert_eq!(f.app, 2);
+        assert!(!f.navigate(5, 0, -1));
+        assert!(f.navigate(5, 1, 0));
+        assert!(f.navigate(5, 1, 0));
+        assert!(f.navigate(5, 1, 0));
+        assert_eq!(f.app, 4);
+        assert!(!f.footer);
+        assert!(f.navigate(0, 0, 1));
+    }
 
     #[test]
     fn recents_preserve_order_and_exclude_home() {
