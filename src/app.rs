@@ -743,6 +743,7 @@ impl App {
             || self.discovery.as_ref().is_some_and(discover::Discovery::busy)
             || self.discovery_link.is_some()
             || matches!(&self.mode, Mode::Login(l) if l.busy())
+            || matches!(&self.mode, Mode::Recent(p) if p.busy())
     }
 
     fn jf_app(&self) -> String {
@@ -1986,7 +1987,7 @@ impl App {
             return;
         }
         if let Mode::Recent(panel) = &mut self.mode {
-            panel.poll();
+            panel.poll(&self.g);
         }
         self.discover_poll();
         if self.tab.is_empty()
