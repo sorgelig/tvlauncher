@@ -53,6 +53,32 @@ const PLEX: usize = 2;
 const YOUTUBE: usize = 3;
 const APPS: usize = 4;
 const INPUTS: usize = 5;
+// Six 256px cards with five 32px gaps fit between the 112px screen margins.
+const APP_COLS: usize = 6;
+const APP_ROWS_VISIBLE: usize = 2;
+const APP_PITCH: f32 = 144.0 + 76.0;
+
+fn row_slots(row: usize, count: usize) -> usize {
+    if row == APPS { count.div_ceil(APP_COLS) } else { usize::from(count != 0) }
+}
+
+// Move within the Apps grid. A short final row selects its last available card.
+fn app_grid_step(col: usize, count: usize, dx: i32, dy: i32) -> Option<usize> {
+    if col >= count {
+        return None;
+    }
+    let line = col / APP_COLS;
+    if dy != 0 {
+        let next = line.checked_add_signed(dy.signum() as isize)?;
+        let first = next * APP_COLS;
+        return (first < count).then(|| (first + col % APP_COLS).min(count - 1));
+    }
+    if dx != 0 {
+        let next = col.checked_add_signed(dx.signum() as isize)?;
+        return (next < count && next / APP_COLS == line).then_some(next);
+    }
+    None
+}
 
 /// The size of a row's cards, as on Android TV: pictures to watch are large, apps and inputs small.
 fn card_size(row: usize) -> (f32, f32) {
@@ -1681,9 +1707,20 @@ impl App {
         self.rows.iter().position(|r| !r.items.is_empty()).unwrap_or(0)
     }
 
-    /// Position of row `r` among the rows that have cards.
+    /// Scroll slot among the visible Home rows, with the first two Apps lines
+    /// visible together. Keep at least the focused line and the preceding line.
     fn vpos(&self, r: usize) -> usize {
-        self.rows[..r].iter().filter(|r| !r.items.is_empty()).count()
+        let before: usize = self.rows[..r]
+            .iter()
+            .enumerate()
+            .map(|(i, row)| row_slots(i, row.items.len()))
+            .sum();
+        before
+            + if r == APPS {
+                (self.rows[r].col / APP_COLS).saturating_sub(APP_ROWS_VISIBLE - 1)
+            } else {
+                0
+            }
     }
 
     /// Puts the focus back on `key` after the rows changed, else keeps the column where it was.
@@ -1708,7 +1745,11 @@ impl App {
     fn settle(&mut self) {
         self.row_scroll = self.vpos(self.cur_row) as f32;
         for (r, row) in self.rows.iter_mut().enumerate() {
-            row.scroll = row.col as f32 * (card_size(r).0 + GAP);
+            row.scroll = if r == APPS {
+                0.0
+            } else {
+                row.col as f32 * (card_size(r).0 + GAP)
+            };
             row.active = f32::from(r == self.cur_row);
             if let Some(it) = row.items.get_mut(row.col) {
                 it.focus = f32::from(r == self.cur_row);
@@ -2215,7 +2256,12 @@ impl App {
             }
         }
         for (r, row) in self.rows.iter_mut().enumerate() {
-            anim |= ease(&mut row.scroll, row.col as f32 * (card_size(r).0 + GAP), dt, 12.0);
+            let x = if r == APPS {
+                0.0
+            } else {
+                row.col as f32 * (card_size(r).0 + GAP)
+            };
+            anim |= ease(&mut row.scroll, x, dt, 12.0);
             anim |= ease(&mut row.active, f32::from(r == self.cur_row && !top), dt, 10.0);
             for (i, it) in row.items.iter_mut().enumerate() {
                 anim |= ease(
@@ -2234,7 +2280,7 @@ impl App {
             self.hint_options = self.g.text(self.g.f_label, "Hold OK for app options", 0);
             self.hint_move = self
                 .g
-                .text(self.g.f_label, "Left / Right to move   OK to drop   Back to cancel", 0);
+                .text(self.g.f_label, "Arrows to move   OK to drop   Back to cancel", 0);
         }
         self.translate_focused_title();
         self.draw(focus);
@@ -2440,9 +2486,16 @@ impl App {
         // Rows differ in height, so their tops add up; the scroll position is a (fractional) row number.
         let mut tops = vec![];
         let mut at = 0.0;
-        for r in (0..self.rows.len()).filter(|r| !self.rows[*r].items.is_empty()) {
-            tops.push(at);
-            at += row_height(r);
+        for (r, row) in self.rows.iter().enumerate() {
+            let slots = row_slots(r, row.items.len());
+            for line in 0..slots {
+                tops.push(at);
+                at += if r == APPS && line + 1 < slots {
+                    APP_PITCH
+                } else {
+                    row_height(r)
+                };
+            }
         }
         if tops.is_empty() {
             tops.push(0.0);
@@ -2459,9 +2512,18 @@ impl App {
             if row.items.is_empty() {
                 continue;
             }
-            let ry = ROW_Y + tops[pos] - scroll_px;
-            let ra = clamp(1.0 - (self.row_scroll - pos as f32), 0.0, 1.0);
-            pos += 1;
+            let start = pos;
+            let slots = row_slots(r, row.items.len());
+            pos += slots;
+            let group_y = ROW_Y + tops[start] - scroll_px;
+            // When scrolling inside Apps, keep its single heading at the top of
+            // the visible grid, not above the screen with the earlier lines.
+            let ry = if r == APPS && self.cur_row == APPS {
+                group_y.max(ROW_Y)
+            } else {
+                group_y
+            };
+            let ra = clamp(1.0 - (self.row_scroll - (pos - 1) as f32), 0.0, 1.0);
             if ra <= 0.0 || ry > H {
                 continue;
             }
@@ -2492,14 +2554,22 @@ impl App {
             for pass in 0..3 {
                 for (i, it) in row.items.iter_mut().enumerate() {
                     let size = card_size(r);
-                    let x = MARGIN + i as f32 * (size.0 + GAP) - row.scroll;
+                    let (x, y, alpha) = if r == APPS {
+                        let line = i / APP_COLS;
+                        let slot = start + line;
+                        let y = ROW_Y + tops[slot] - scroll_px + LABEL_H;
+                        let alpha = clamp(1.0 - (self.row_scroll - slot as f32), 0.0, 1.0);
+                        (MARGIN + (i % APP_COLS) as f32 * (size.0 + GAP), y, alpha)
+                    } else {
+                        (MARGIN + i as f32 * (size.0 + GAP) - row.scroll, ry + LABEL_H, ra)
+                    };
                     let own = if r == self.cur_row && i == row.col && !top {
                         2
                     } else {
                         i32::from(it.focus > 0.01)
                     };
-                    if pass == own && x <= W && x + size.0 * 1.2 >= 0.0 {
-                        g.card(it, size, x, ry + LABEL_H, ra, dim);
+                    if pass == own && alpha > 0.0 && y < H && x <= W && x + size.0 * 1.2 >= 0.0 {
+                        g.card(it, size, x, y, alpha, dim);
                     }
                 }
             }
@@ -2665,12 +2735,27 @@ impl App {
             return;
         }
         let row = &mut self.rows[self.cur_row];
-        let col = row.col as i32 + dx;
-        if dx != 0 && col >= 0 && (col as usize) < row.items.len() {
-            row.col = col as usize;
+        if self.cur_row == APPS {
+            if let Some(col) = app_grid_step(row.col, row.items.len(), dx, dy) {
+                row.col = col;
+                return;
+            }
+            if dy == 0 {
+                return;
+            }
+        } else {
+            let col = row.col as i32 + dx;
+            if dx != 0 && col >= 0 && (col as usize) < row.items.len() {
+                row.col = col as usize;
+            }
         }
         if let Some(next) = home_row_step(&self.rows, self.cur_row, dy) {
             self.cur_row = next;
+            if next == APPS {
+                let apps = &mut self.rows[APPS];
+                let line = if dy > 0 { 0 } else { (apps.items.len() - 1) / APP_COLS };
+                apps.col = (line * APP_COLS + apps.col % APP_COLS).min(apps.items.len() - 1);
+            }
         } else if dy < 0 {
             // Only reach the top bar when there is no nonempty row above the original focus.
             self.focus_top();
@@ -3470,17 +3555,21 @@ impl App {
         self.close_dialog();
     }
 
-    fn move_key(&mut self, dx: i32, ok: bool, back: bool) {
+    fn move_key(&mut self, dx: i32, dy: i32, ok: bool, back: bool) {
         let Mode::Moving(orig) = &self.mode else { return };
         let row = &mut self.rows[self.cur_row];
         let Some(from) = row.items.iter().position(|i| i.moving) else {
             return self.mode = Mode::Browse;
         };
         if !ok && !back {
-            let to = from as i32 + dx;
-            if to >= 0 && (to as usize) < row.items.len() && row.items[to as usize].kind != Kind::Toggle {
-                row.items.swap(from, to as usize);
-                row.col = to as usize;
+            let to = if self.cur_row == APPS {
+                app_grid_step(from, row.items.len(), dx, dy)
+            } else {
+                from.checked_add_signed(dx as isize).filter(|&i| i < row.items.len())
+            };
+            if let Some(to) = to.filter(|&i| i != from && row.items[i].kind != Kind::Toggle) {
+                row.items.swap(from, to);
+                row.col = to;
             }
             return;
         }
@@ -3707,7 +3796,7 @@ impl App {
                     m.sel = (m.sel as i32 + dy).clamp(0, m.opts.len() as i32 - 1) as usize;
                 }
             }
-            Mode::Moving(_) => self.move_key(dx, ok, back),
+            Mode::Moving(_) => self.move_key(dx, dy, ok, back),
             Mode::Login(l) => {
                 if !l.key(&self.g, sym, ok, back, dx, dy) {
                     self.close_dialog();
@@ -4085,8 +4174,28 @@ fn local_time() -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::{
-        home_row_step, visible_tabs, watched_column, Item, Kind, Row, APPS, INPUTS, PINNED, PLEX, WATCH, YOUTUBE,
+        app_grid_step, home_row_step, row_slots, visible_tabs, watched_column, Item, Kind, Row, APPS, INPUTS, PINNED,
+        PLEX, WATCH, YOUTUBE,
     };
+
+    #[test]
+    fn apps_wrap_and_navigate_by_column() {
+        assert_eq!(row_slots(APPS, 0), 0);
+        assert_eq!(row_slots(APPS, 6), 1);
+        assert_eq!(row_slots(APPS, 7), 2);
+        assert_eq!(row_slots(APPS, 14), 3);
+        assert_eq!(row_slots(WATCH, 14), 1);
+        assert_eq!(app_grid_step(0, 14, -1, 0), None);
+        assert_eq!(app_grid_step(5, 14, 1, 0), None);
+        assert_eq!(app_grid_step(5, 14, 0, 1), Some(11));
+        assert_eq!(app_grid_step(11, 14, 0, 1), Some(13));
+        assert_eq!(app_grid_step(13, 14, 0, -1), Some(7));
+        assert_eq!(app_grid_step(13, 14, 0, 1), None);
+        assert_eq!(app_grid_step(6, 14, 0, -1), Some(0));
+        assert_eq!(app_grid_step(0, 14, 0, -1), None);
+        assert_eq!(app_grid_step(6, 14, 1, 0), Some(7));
+        assert_eq!(app_grid_step(0, 0, 1, 0), None);
+    }
 
     #[test]
     fn playback_return_prefers_watched_card_then_first() {
