@@ -69,6 +69,8 @@ pub struct Item {
     pub tv_index: usize,
     pub icon_tried: bool,
     pub icon: Option<Tex>,
+    /// Flattened app background and logo, so they fade as a single layer.
+    pub app_face: Option<Tex>,
     /// The part of an app icon that holds its logo, so the logo can fill the card instead of floating in padding.
     pub icon_src: Option<Rect>,
     pub label: Option<Tex>,
@@ -106,6 +108,7 @@ impl Item {
             removable: false,
             restart: false,
             icon: None,
+            app_face: None,
             icon_src: None,
             label: None,
             hero: None,

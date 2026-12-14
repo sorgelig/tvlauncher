@@ -187,6 +187,7 @@ extern "C" {
 
     pub fn SDL_CreateRGBSurfaceWithFormat(flags: u32, w: c_int, h: c_int, depth: c_int, format: u32) -> *mut Surface;
     pub fn SDL_FreeSurface(s: *mut Surface);
+    pub fn SDL_SetSurfaceBlendMode(s: *mut Surface, mode: c_int) -> c_int;
     pub fn SDL_UpperBlitScaled(src: *mut Surface, srcrect: *const Rect, dst: *mut Surface, dstrect: *mut Rect)
         -> c_int;
     pub fn SDL_RWFromConstMem(mem: *const c_void, size: c_int) -> *mut Opaque;

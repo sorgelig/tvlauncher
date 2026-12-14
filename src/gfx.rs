@@ -226,6 +226,10 @@ impl Gfx {
                     it.icon_src = Some(src);
                     it.color = bg;
                 }
+                it.app_face = app_face(&s, it.icon_src, it.color).and_then(|face| Tex::new(self.ren, &face));
+                if let Some(face) = &it.app_face {
+                    unsafe { SDL_SetTextureBlendMode(face.ptr(), BLENDMODE_BLEND) };
+                }
             }
             Tex::new(self.ren, &s)
         }
@@ -279,9 +283,14 @@ impl Gfx {
             if it.moving { YELLOW } else { WHITE },
             f,
         );
-        self.rounded(x0, y0, w, h, 14.0, it.color, a);
         self.prepare_card(it);
-        if let Some(icon) = &it.icon {
+        if let Some(face) = &it.app_face {
+            self.tint(face, WHITE, a);
+            self.copy(face, None, FRect { x: x0, y: y0, w, h });
+        } else {
+            self.rounded(x0, y0, w, h, 14.0, it.color, a);
+        }
+        if let Some(icon) = it.icon.as_ref().filter(|_| it.app_face.is_none()) {
             let (iw, ih) = it
                 .icon_src
                 .map_or((icon.w as f32, icon.h as f32), |r| (r.w as f32, r.h as f32));
@@ -327,7 +336,7 @@ impl Gfx {
                 rgb(95, 99, 104)
             };
             self.rounded(x0 + w - 32.0, y0 + 18.0, 14.0, 14.0, 7.0, dot, a);
-        } else if it.icon.is_none() {
+        } else if it.icon.is_none() && it.app_face.is_none() {
             self.put(label, x0 + (w - lw) / 2.0, y0 + (h - lh) / 2.0, WHITE, a);
         }
         self.rounded(x0, y0, w, h, 14.0, BG, dim * a);
@@ -403,6 +412,42 @@ pub fn blur(s: &Surf) -> Option<Surf> {
         }
     }
     Some(dst)
+}
+
+/// Composite the logo over an opaque card before applying its rounded mask.
+fn app_face(src: &Surf, crop: Option<Rect>, bg: Color) -> Option<Surf> {
+    const CW: i32 = 512;
+    const CH: i32 = 288;
+    let (iw, ih) = crop.map_or_else(|| src.size(), |r| (r.w, r.h));
+    if iw <= 0 || ih <= 0 {
+        return None;
+    }
+    let dst = Surf(unsafe { SDL_CreateRGBSurfaceWithFormat(0, CW, CH, 32, PIXELFORMAT_ARGB8888) });
+    if dst.0.is_null() {
+        return None;
+    }
+    let stride = unsafe { (*dst.0).pitch as usize / 4 };
+    let pixels = unsafe { std::slice::from_raw_parts_mut((*dst.0).pixels as *mut u32, stride * CH as usize) };
+    let pixel = 0xFF00_0000 | (u32::from(bg.r) << 16) | (u32::from(bg.g) << 8) | u32::from(bg.b);
+    pixels.fill(pixel);
+
+    let tall = if crop.is_some() { 0.46 } else { 0.62 };
+    let k = (CH as f32 * tall / ih as f32).min(CW as f32 * 0.64 / iw as f32);
+    let (w, h) = ((iw as f32 * k).round() as i32, (ih as f32 * k).round() as i32);
+    let mut rect = Rect {
+        x: (CW - w) / 2,
+        y: (CH - h) / 2,
+        w: w.max(1),
+        h: h.max(1),
+    };
+    let crop = crop.as_ref().map_or(std::ptr::null(), |r| r as *const Rect);
+    if unsafe {
+        SDL_SetSurfaceBlendMode(src.0, BLENDMODE_BLEND) != 0
+            || SDL_UpperBlitScaled(src.0, crop, dst.0, &mut rect) != 0
+    } {
+        return None;
+    }
+    cover(&dst, CW, CH, 28)
 }
 
 /// For an app icon that is a flat colour with a logo in the middle: the box around the logo (a little loose) and
@@ -524,7 +569,22 @@ fn f_vgrad(_: f32, y: f32, _: f32, h: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::episode_tag;
+    use super::*;
+
+    #[test]
+    fn app_face_has_one_opaque_layer_and_rounded_corners() {
+        let src = Surf(unsafe { SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, PIXELFORMAT_ARGB8888) });
+        assert!(!src.0.is_null());
+        let stride = unsafe { (*src.0).pitch as usize / 4 };
+        let px = unsafe { std::slice::from_raw_parts_mut((*src.0).pixels as *mut u32, stride * 8) };
+        px.fill(0xFF00_FF00);
+        let face = app_face(&src, None, rgb(255, 0, 0)).expect("composited app");
+        let stride = unsafe { (*face.0).pitch as usize / 4 };
+        let px = unsafe { std::slice::from_raw_parts((*face.0).pixels as *const u32, stride * 288) };
+        assert_eq!(px[144 * stride + 256], 0xFF00_FF00);
+        assert_eq!(px[144 * stride + 10], 0xFFFF_0000);
+        assert_eq!(px[0] >> 24, 0);
+    }
 
     #[test]
     fn episode_tag_only_for_episodes() {
