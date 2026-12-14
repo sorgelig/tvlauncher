@@ -603,6 +603,7 @@ pub struct Look {
     pub sub_pos: usize,
     pub sub_bg: bool,
     pub sub_color: usize,
+    pub sub_hdr_dim: usize,
     pub skip: usize,
 }
 
@@ -613,6 +614,7 @@ impl Default for Look {
             sub_pos: 0,
             sub_bg: true,
             sub_color: 0,
+            sub_hdr_dim: 0,
             skip: 1,
         }
     }
@@ -683,6 +685,7 @@ impl Prefs {
                     sub_pos: n("subPos", d.sub_pos),
                     sub_bg: v["subBg"].as_bool().unwrap_or(d.sub_bg),
                     sub_color: n("subColor", d.sub_color),
+                    sub_hdr_dim: n("subHdrDim", d.sub_hdr_dim),
                     skip: n("skipBy", d.skip),
                 }
             },
@@ -718,7 +721,7 @@ impl Prefs {
 
     fn write(&self) -> std::io::Result<()> {
         let body =
-            json!({ "hidden": self.hidden, "order": self.order, "pinned": self.pinned, "appsSingleRow": self.apps_single_row, "dismissed": self.dismissed, "snoozed": self.snoozed, "jfServer": self.jf_server, "jfApp": self.jf_app, "plexApp": self.plex_app, "debloat": self.debloat, "tvFavs": self.tv_favs, "tabs": self.tabs, "tabsOff": self.tabs_off, "tabNames": self.tab_names, "rowsOff": self.rows_off, "jfPlayer": self.jf_player, "lossless": self.lossless, "direct": self.direct, "maxMbps": self.max_mbps, "audioLang": self.audio_lang, "subMode": self.sub_mode, "subLang": self.sub_lang, "libSort": self.lib_sort, "libLang": self.lib_lang, "nextEp": self.next_ep, "subSize": self.look.sub_size, "subPos": self.look.sub_pos, "subBg": self.look.sub_bg, "subColor": self.look.sub_color, "skipBy": self.look.skip })
+            json!({ "hidden": self.hidden, "order": self.order, "pinned": self.pinned, "appsSingleRow": self.apps_single_row, "dismissed": self.dismissed, "snoozed": self.snoozed, "jfServer": self.jf_server, "jfApp": self.jf_app, "plexApp": self.plex_app, "debloat": self.debloat, "tvFavs": self.tv_favs, "tabs": self.tabs, "tabsOff": self.tabs_off, "tabNames": self.tab_names, "rowsOff": self.rows_off, "jfPlayer": self.jf_player, "lossless": self.lossless, "direct": self.direct, "maxMbps": self.max_mbps, "audioLang": self.audio_lang, "subMode": self.sub_mode, "subLang": self.sub_lang, "libSort": self.lib_sort, "libLang": self.lib_lang, "nextEp": self.next_ep, "subSize": self.look.sub_size, "subPos": self.look.sub_pos, "subBg": self.look.sub_bg, "subColor": self.look.sub_color, "subHdrDim": self.look.sub_hdr_dim, "skipBy": self.look.skip })
                 .to_string();
         let tmp = format!("{}.tmp", self.path);
         std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &self.path))

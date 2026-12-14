@@ -344,6 +344,13 @@ static UNLOADED: AtomicBool = AtomicBool::new(false);
 static SIZE: AtomicU32 = AtomicU32::new(0);
 /// The picture's dynamic range as the TV reports it (event 4's `hdrType`), for Info.
 static HDR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static HDR_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The pipeline reports HDR10, HLG and Dolby Vision under different spellings.
+fn is_hdr_type(t: &str) -> bool {
+    let t = t.trim().to_ascii_lowercase();
+    t.starts_with("hdr") || t.starts_with("dolby") || t.starts_with("hlg") || matches!(t.as_str(), "dv" | "pq")
+}
 
 /// The pipeline's events, from its own threads: the first few of each type go to the log.
 extern "C" fn on_event(kind: c_int, num: i64, s: *const c_char) {
@@ -374,6 +381,7 @@ extern "C" fn on_event(kind: c_int, num: i64, s: *const c_char) {
             }
             if let Some(t) = v["video"]["hdrType"].as_str() {
                 *HDR.lock().unwrap_or_else(|e| e.into_inner()) = t.to_string();
+                HDR_ACTIVE.store(is_hdr_type(t), Ordering::Relaxed);
             }
         }
     }
@@ -418,6 +426,8 @@ impl Smp {
         let mut s = *self;
         s.obj = Box::into_raw(Box::new(Storage([0; 65536]))).cast();
         UNLOADED.store(false, Ordering::SeqCst);
+        HDR.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        HDR_ACTIVE.store(false, Ordering::Relaxed);
         unsafe {
             // A null id registers on the media server's pre-authorised namespace.
             (s.ctor)(s.obj, std::ptr::null());
