@@ -601,7 +601,7 @@ mod tests {
         let stride = unsafe { (*src.0).pitch as usize };
         let px = unsafe { std::slice::from_raw_parts_mut((*src.0).pixels.cast::<u8>(), stride * 8) };
         for row in px.chunks_exact_mut(stride) {
-            for pixel in row[..24].chunks_exact_mut(3) {
+            for pixel in row[..24].as_chunks_mut::<3>().0 {
                 pixel.copy_from_slice(&[0, 255, 0]);
             }
         }
