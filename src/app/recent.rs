@@ -243,7 +243,15 @@ impl Panel {
         }
         let selected = self.focus.footer;
         let x = W - MARGIN - button_w;
-        g.rounded(x, footer_y, button_w, button_h, 24.0, if selected { WHITE } else { BG }, 1.0);
+        g.rounded(
+            x,
+            footer_y,
+            button_w,
+            button_h,
+            24.0,
+            if selected { WHITE } else { BG },
+            1.0,
+        );
         let text = g.text(g.f_label, "Close all", 0);
         if let Some(t) = &text {
             g.put(
