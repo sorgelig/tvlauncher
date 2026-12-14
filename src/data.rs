@@ -267,7 +267,7 @@ impl Luna {
         })
     }
 
-    fn fetch_with(&self, uri: &str, body: &str) -> Vec<u8> {
+    pub(crate) fn fetch_with(&self, uri: &str, body: &str) -> Vec<u8> {
         if self.root.is_empty() {
             Command::new("/usr/bin/luna-send")
                 .args(["-n", "1", "-w", "5000", uri, body])
