@@ -2729,7 +2729,7 @@ impl App {
     /// The menu, settings, prompt or sign-in over a tab other than Home.
     fn draw_dialog(&mut self) {
         let g = &self.g;
-        match &self.mode {
+        match &mut self.mode {
             Mode::Picker(p) => p.draw(g),
             Mode::Menu(m) => draw_menu(g, m),
             Mode::Recent(panel) => panel.draw(g),
