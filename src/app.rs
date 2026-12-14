@@ -59,7 +59,11 @@ const APP_ROWS_VISIBLE: usize = 2;
 const APP_PITCH: f32 = 144.0 + 76.0;
 
 fn row_slots(row: usize, count: usize) -> usize {
-    if row == APPS { count.div_ceil(APP_COLS) } else { usize::from(count != 0) }
+    if row == APPS {
+        count.div_ceil(APP_COLS)
+    } else {
+        usize::from(count != 0)
+    }
 }
 
 // Move within the Apps grid. A short final row selects its last available card.
