@@ -442,8 +442,7 @@ fn app_face(src: &Surf, crop: Option<Rect>, bg: Color) -> Option<Surf> {
     };
     let crop = crop.as_ref().map_or(std::ptr::null(), |r| r as *const Rect);
     if unsafe {
-        SDL_SetSurfaceBlendMode(src.0, BLENDMODE_BLEND) != 0
-            || SDL_UpperBlitScaled(src.0, crop, dst.0, &mut rect) != 0
+        SDL_SetSurfaceBlendMode(src.0, BLENDMODE_BLEND) != 0 || SDL_UpperBlitScaled(src.0, crop, dst.0, &mut rect) != 0
     } {
         return None;
     }
