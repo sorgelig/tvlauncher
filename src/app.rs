@@ -3813,9 +3813,7 @@ impl App {
                 }
             }
             Mode::Recent(panel) => {
-                if back && !repeat {
-                    self.mode = Mode::Browse;
-                } else if !back && panel.key(dx, dy, ok, repeat) {
+                if (back && !repeat) || (!back && panel.key(dx, dy, ok, repeat)) {
                     self.mode = Mode::Browse;
                 }
             }
