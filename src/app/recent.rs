@@ -28,9 +28,12 @@ fn reply(luna: &Luna, uri: &str, body: &str) -> Option<Value> {
 
 fn running(luna: &Luna, id: &str) -> Option<bool> {
     let v = reply(luna, RUNNING, "{}")?;
-    Some(v["running"].as_array()?.iter().any(|a| {
-        a["id"].as_str() == Some(id) || a["appId"].as_str() == Some(id)
-    }))
+    Some(
+        v["running"]
+            .as_array()?
+            .iter()
+            .any(|a| a["id"].as_str() == Some(id) || a["appId"].as_str() == Some(id)),
+    )
 }
 
 fn stopped(luna: &Luna, id: &str) -> bool {
@@ -48,9 +51,9 @@ fn close(luna: &Luna, id: &str) -> bool {
         return false;
     }
     if running(luna, id) != Some(false) {
-        reply(luna, CLOSE, &json!({ "id": id }).to_string());
+        let _ = reply(luna, CLOSE, &json!({ "id": id }).to_string());
         if !stopped(luna, id) {
-            reply(luna, KILL, &json!({ "appId": id }).to_string());
+            let _ = reply(luna, KILL, &json!({ "appId": id }).to_string());
             if !stopped(luna, id) {
                 return false;
             }
@@ -159,7 +162,16 @@ impl Panel {
     }
 
     pub(super) fn draw(&mut self, g: &Gfx) {
-        g.fill(BLACK, 0.65, FRect { x: 0.0, y: 0.0, w: W, h: H });
+        g.fill(
+            BLACK,
+            0.65,
+            FRect {
+                x: 0.0,
+                y: 0.0,
+                w: W,
+                h: H,
+            },
+        );
         let y = H - 440.0;
         g.rounded(48.0, y, W - 96.0, 420.0, 28.0, PANEL, 1.0);
         let title = g.text(g.f_row, "Recent apps", 0);
@@ -181,13 +193,26 @@ impl Panel {
         let start = self.sel.min(self.items.len() - 1).saturating_sub(3);
         for (i, it) in self.items.iter_mut().enumerate().skip(start).take(4) {
             it.focus = f32::from(i == self.sel);
-            g.card(it, (320.0, 180.0), MARGIN + (i - start) as f32 * 360.0, y + 100.0, 1.0, 0.0);
+            g.card(
+                it,
+                (320.0, 180.0),
+                MARGIN + (i - start) as f32 * 360.0,
+                y + 100.0,
+                1.0,
+                0.0,
+            );
         }
         let selected = self.sel == self.items.len();
         let x = W - MARGIN - 180.0;
         g.rounded(x, y + 140.0, 180.0, 72.0, 24.0, if selected { WHITE } else { BG }, 1.0);
         let text = g.text(g.f_label, "Close all", 0);
-        g.put(text.as_ref(), x + 26.0, y + 156.0, if selected { BLACK } else { TEXT }, 1.0);
+        g.put(
+            text.as_ref(),
+            x + 26.0,
+            y + 156.0,
+            if selected { BLACK } else { TEXT },
+            1.0,
+        );
     }
 }
 

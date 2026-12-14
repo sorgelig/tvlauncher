@@ -3783,10 +3783,7 @@ impl App {
                         return true;
                     }
                     if self.manager() && !repeat && self.tab.is_empty() {
-                        let apps = self
-                            .all_apps()
-                            .map(|i| (i.id.clone(), i.icons.clone()))
-                            .collect();
+                        let apps = self.all_apps().map(|i| (i.id.clone(), i.icons.clone())).collect();
                         self.mode = Mode::Recent(recent::Panel::new(self.luna.clone(), self.wake, apps));
                         return true;
                     }
