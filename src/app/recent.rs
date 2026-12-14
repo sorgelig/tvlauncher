@@ -17,6 +17,36 @@ const VISIBLE_CARDS: usize = 5;
 const CARD_W: f32 = 288.0;
 const CARD_H: f32 = 162.0;
 const CARD_PITCH: f32 = 328.0;
+const PANEL_TRAVEL: f32 = 440.0;
+const SLIDE_SECONDS: f32 = 0.28;
+
+/// A finite smoothstep transition, reversible from its current position.
+#[derive(Default)]
+struct Slide {
+    progress: f32,
+    closing: bool,
+}
+
+impl Slide {
+    fn advance(&mut self, dt: f32) -> bool {
+        let step = dt.min(0.05) / SLIDE_SECONDS;
+        if self.closing {
+            self.progress = (self.progress - step).max(0.0);
+            self.progress > 0.0
+        } else {
+            self.progress = (self.progress + step).min(1.0);
+            self.progress < 1.0
+        }
+    }
+
+    fn visible(&self) -> f32 {
+        self.progress * self.progress * (3.0 - 2.0 * self.progress)
+    }
+
+    fn finished(&self) -> bool {
+        self.closing && self.progress == 0.0
+    }
+}
 
 /// The focused card always belongs to the fully visible window.
 fn window_start(count: usize, focus: usize) -> usize {
@@ -148,6 +178,8 @@ pub(super) struct Panel {
     focus: Focus,
     scroll: f32,
     footer_focus: f32,
+    slide: Slide,
+    launch_on_close: bool,
     rx: Option<Receiver<Response>>,
     failed: bool,
 }
@@ -162,6 +194,8 @@ impl Panel {
             focus: Focus::default(),
             scroll: 0.0,
             footer_focus: 0.0,
+            slide: Slide::default(),
+            launch_on_close: false,
             rx: None,
             failed: false,
         };
@@ -185,6 +219,9 @@ impl Panel {
     }
 
     pub(super) fn poll(&mut self) {
+        if self.slide.closing {
+            return;
+        }
         if let Some((v, failed)) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.rx = None;
             self.failed = failed || v.is_none();
@@ -200,7 +237,8 @@ impl Panel {
     /// Use the same scroll and focus easing as the Home rows.
     pub(super) fn animate(&mut self, dt: f32) -> bool {
         let target = window_start(self.items.len(), self.focus.app) as f32 * CARD_PITCH;
-        let mut anim = ease(&mut self.scroll, target, dt, 12.0);
+        let mut anim = self.slide.advance(dt);
+        anim |= ease(&mut self.scroll, target, dt, 12.0);
         anim |= ease(&mut self.footer_focus, f32::from(self.focus.footer), dt, 14.0);
         for (i, it) in self.items.iter_mut().enumerate() {
             let active = !self.focus.footer && i == self.focus.app;
@@ -209,13 +247,28 @@ impl Panel {
         anim
     }
 
-    /// Down enters the footer; Up returns to the same card before it can close an app.
-    pub(super) fn key(&mut self, dx: i32, dy: i32, ok: bool, repeat: bool) -> bool {
-        if self.rx.is_some() || self.items.is_empty() {
+    pub(super) fn dismiss(&mut self) {
+        self.slide.closing = true;
+    }
+
+    /// Stay modal until the panel has left the screen, then launch if requested.
+    pub(super) fn finish(&self) -> bool {
+        if !self.slide.finished() {
             return false;
         }
+        if self.launch_on_close {
+            self.luna.launch(&self.items[self.focus.app]);
+        }
+        true
+    }
+
+    /// Down enters the footer; Up returns to the same card before it can close an app.
+    pub(super) fn key(&mut self, dx: i32, dy: i32, ok: bool, repeat: bool) {
+        if self.slide.closing || self.rx.is_some() || self.items.is_empty() {
+            return;
+        }
         if self.focus.navigate(self.items.len(), dx, dy) {
-            return false;
+            return;
         }
         if dy < 0 && !repeat {
             self.request(vec![self.items[self.focus.app].id.clone()]);
@@ -223,17 +276,20 @@ impl Panel {
             if self.focus.footer {
                 self.request(self.items.iter().map(|it| it.id.clone()).collect());
             } else {
-                self.luna.launch(&self.items[self.focus.app]);
-                return true;
+                self.launch_on_close = true;
+                self.dismiss();
             }
         }
-        false
     }
 
     pub(super) fn draw(&mut self, g: &Gfx) {
+        let visible = self.slide.visible();
+        if visible == 0.0 {
+            return;
+        }
         g.fill(
             BLACK,
-            0.65,
+            0.65 * visible,
             FRect {
                 x: 0.0,
                 y: 0.0,
@@ -241,7 +297,7 @@ impl Panel {
                 h: H,
             },
         );
-        let y = H - 440.0;
+        let y = H - PANEL_TRAVEL * visible;
         g.rounded(48.0, y, W - 96.0, 420.0, 28.0, PANEL, 1.0);
         let title = g.text(g.f_row, "Recent apps", 0);
         g.put(title.as_ref(), MARGIN, y + 24.0, TEXT, 1.0);
@@ -330,6 +386,39 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slide_opens_and_reverses_without_jumping() {
+        let mut slide = Slide::default();
+        assert_eq!(slide.visible(), 0.0);
+        assert!(!slide.finished());
+        for _ in 0..3 {
+            assert!(slide.advance(1.0 / 60.0));
+        }
+        let before = slide.visible();
+        assert!(before > 0.0 && before < 1.0);
+        slide.closing = true;
+        assert_eq!(slide.visible(), before);
+        assert!(slide.advance(1.0 / 60.0));
+        assert!(slide.visible() < before);
+        for _ in 0..20 {
+            slide.advance(1.0 / 60.0);
+        }
+        assert!(slide.finished());
+        assert_eq!(slide.visible(), 0.0);
+
+        let mut slide = Slide::default();
+        for _ in 0..20 {
+            slide.advance(1.0 / 60.0);
+        }
+        assert_eq!(slide.visible(), 1.0);
+        assert!(!slide.advance(1.0 / 60.0));
+        slide.closing = true;
+        for _ in 0..20 {
+            slide.advance(1.0 / 60.0);
+        }
+        assert!(slide.finished());
+    }
 
     #[test]
     fn carousel_window_keeps_focus_fully_visible() {

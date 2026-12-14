@@ -2292,6 +2292,10 @@ impl App {
         }
         if let Mode::Recent(panel) = &mut self.mode {
             anim |= panel.animate(dt);
+            if panel.finish() {
+                self.mode = Mode::Browse;
+                anim = true;
+            }
         }
         self.animating = anim || self.ok_down.is_some();
         if self.hint_options.is_none() {
@@ -3816,8 +3820,10 @@ impl App {
                 }
             }
             Mode::Recent(panel) => {
-                if (back && !repeat) || (!back && panel.key(dx, dy, ok, repeat)) {
-                    self.mode = Mode::Browse;
+                if back && !repeat {
+                    panel.dismiss();
+                } else if !back {
+                    panel.key(dx, dy, ok, repeat);
                 }
             }
             Mode::Search => self.search_key(sym, dx, dy, ok, back),
