@@ -137,7 +137,10 @@ mod tests {
     #[test]
     fn preserves_existing_ddp_sad_without_duplicating_it() {
         let mut state = yamaha();
-        state["advancedEarcCapability"].as_array_mut().unwrap().push(json!({"hexSAD": "570700"}));
+        state["advancedEarcCapability"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"hexSAD": "570700"}));
         assert_eq!(override_args(&state).unwrap()["arcSADs"], "3e1fc0150750097f07570700");
     }
 }
