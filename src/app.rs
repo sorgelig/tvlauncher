@@ -802,7 +802,7 @@ impl App {
             (
                 "Receiver setup",
                 Icon::Audio,
-                "Configure the TV’s eARC support for lossless audio.",
+                "Configure ARC compatibility and lossless eARC support.",
             ),
             (
                 "Diagnostics",
@@ -971,12 +971,20 @@ impl App {
                 Some(s) if s.contains("REFUSED") => "Refused",
                 _ => "Unknown",
             };
-            vec![entry(
-                Act::Hbr,
-                "Atmos, TrueHD and DTS:X (root)",
-                "Installs a kernel module that opens the 8-channel eARC link TrueHD, Atmos and DTS:X need. Tested on an LG C1 (03.53.45) only.",
-                text(state),
-            )]
+            vec![
+                entry(
+                    Act::ForceEac3Arc,
+                    "Force E-AC3 on ARC",
+                    "For DD+ capable ARC receivers that do not advertise it. Reapply before playback. Off stops applying; reboot to clear.",
+                    Value::Switch(crate::player::arc::enabled(&self.luna.root)),
+                ),
+                entry(
+                    Act::Hbr,
+                    "Atmos, TrueHD and DTS:X (root)",
+                    "Installs a kernel module that opens the 8-channel eARC link TrueHD, Atmos and DTS:X need. Tested on an LG C1 (03.53.45) only.",
+                    text(state),
+                ),
+            ]
         };
         let host = |url: &str| {
             let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -3133,6 +3141,12 @@ impl App {
         if act == Act::Lossless {
             self.prefs.lossless = !self.prefs.lossless;
             self.prefs.save();
+            return self.show_settings();
+        }
+        if act == Act::ForceEac3Arc {
+            if let Err(e) = crate::player::arc::toggle(&self.luna.root) {
+                log(&format!("ARC: could not save preference: {e}"));
+            }
             return self.show_settings();
         }
         if act == Act::Hbr {

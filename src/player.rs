@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 /// (for testing without the remote).
 pub const TRIGGER: &str = "/tmp/tvlauncher-play";
 const AHEAD_NS: i64 = 1_600_000_000;
+pub(crate) mod arc;
 mod vod;
 pub use vod::{child as film_child, child_in as film_child_in, film_sim_keys, shot as film_shot};
 
@@ -770,6 +771,7 @@ impl Player {
             Ok(w) => w,
             Err(e) => return self.fail(g, banner, &e),
         };
+        arc::prepare();
         let smp = &self.smp.fresh();
         let p = cstr(&payload(APP, &window.0.to_string_lossy(), video, audio));
         if unsafe { (smp.load)(smp.obj, p.as_ptr(), on_event) } & 0xff == 0 {
