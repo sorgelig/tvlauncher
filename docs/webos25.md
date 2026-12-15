@@ -7,7 +7,7 @@ The C4 on webOS 25 (10.x, firmware 33.31.24) uses Flutter Home rather than the l
 - Jellyfin direct playback, fast seeking, DTS passthrough, and local TrueHD-to-AC3 conversion.
 - Optional generic compositor-based early startup: trigger about 14.6 s, mapper starts about 16.1 s, takeover completes about 21.4 s versus about 32 s previously.
 
-This branch incorporates the tested v2 takeover script and preserves the upstream native-Home implementation as takeover-legacy.sh. The package/deploy changes and automatic role installation are new and need hardware regression testing. Audio conversion is unchanged. Do not install the C1-specific HBR module on a C4.
+This branch incorporates the tested v2 takeover script and preserves the upstream native-Home implementation as takeover-legacy.sh. The package/deploy changes and automatic role installation are new and need hardware regression testing. Audio conversion is unchanged. The C1-specific HBR module is no longer bundled. The userspace HBR route is retained for independently installed compatible drivers.
 
 ## Installation
 Install the release package or deploy as usual. On Flutter Home, takeover.sh prepare installs the same dedicated LS2 role used in the successful manual tests, if both role and manifest are absent. Existing files are preserved. The role is privileged and scoped to the launcher executable; it includes wildcard bus permissions for unnamed clients and the player name. It persists on /var, including when stock Home is restored, to permit standalone playback. It can be removed manually if no longer needed (see below).

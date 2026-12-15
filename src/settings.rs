@@ -36,8 +36,6 @@ pub enum Act {
     NextEp,
     /// Whether DTS and TrueHD go to a receiver unconverted.
     Lossless,
-    /// Installs or removes the kernel module that the receiver link needs for TrueHD and full-rate DTS-HD.
-    Hbr,
     /// Reapply the opt-in E-AC3 ARC capability override before playback.
     ForceEac3Arc,
     /// The switch of a Continue watching row on Home: WATCH (Jellyfin) or PLEX.

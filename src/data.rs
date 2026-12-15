@@ -160,35 +160,6 @@ pub fn apply_debloat(root: &str) {
     }
 }
 
-/// `hbr/hbr.sh status`: whether the receiver link's kernel module is installed and active.
-pub fn hbr_status() -> String {
-    crate::ff::lossless::hbr_status(runtime_dir())
-}
-
-/// Runs `hbr/hbr.sh <action>` (`install` or `remove`) off the main thread; the one result line comes back on the channel,
-/// and `wake` makes the launcher look.
-pub fn hbr_run(action: &'static str, wake: u32) -> std::sync::mpsc::Receiver<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let out = Command::new("/bin/sh")
-            .arg(format!("{}/hbr/hbr.sh", runtime_dir()))
-            .arg(action)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        let line = out.map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .last()
-                .unwrap_or("")
-                .to_string()
-        });
-        let _ = tx.send(line.unwrap_or_else(|_| "hbr: REFUSED: could not run".into()));
-        unsafe { crate::sdl::SDL_PushEvent(&mut crate::sdl::Event::new(wake)) };
-    });
-    rx
-}
-
 const BOOT_HOOK: &str = "/var/lib/webosbrew/init.d/20-tvlauncher-home";
 
 const NATIVE_STATE: &str = "/var/lib/webosbrew/tvlauncher-native/enabled.json";

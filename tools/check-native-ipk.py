@@ -24,16 +24,16 @@ with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as t:
     def get(name):
         return t.extractfile(prefix + name).read()
     info = json.loads(get("appinfo.json"))
-    assert info["version"] == "0.1.36"
+    assert info["version"] == "0.1.37"
     for name in ["native-probe", "payload/tvlauncher"]:
         data = get(name)
         assert data[:4] == b"\x7fELF" and data[4] == 1 and data[18:20] == b"\x28\x00"
         assert t.getmember(prefix + name).mode & 0o111
     for name in ["takeover.sh", "takeover-legacy.sh", "boot.sh", "debloat.sh", "native-home.py",
-                 "native-home-guard.sh", "LICENSE", "THIRD-PARTY-NOTICES.md", "hbr/hbr.sh"]:
+                 "native-home-guard.sh", "LICENSE", "THIRD-PARTY-NOTICES.md"]:
         assert prefix + "payload/" + name in names, name
     assert prefix + "payload/lib/libavformat-plx.so.63" in names
     assert prefix + "payload/lib/libass-plx.so.0" in names
-    assert any(n.startswith(prefix + "payload/earc_route-") and n.endswith("-source.tar.gz") for n in names)
+    assert not any(n.startswith(prefix + "payload/hbr/") or "earc_route-" in n for n in names)
     assert all(t.getmember(n).isfile() for n in names)
 print("Self-contained native IPK validated:", len(raw), "bytes")

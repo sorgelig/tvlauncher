@@ -48,7 +48,7 @@ jobs:
           cargo fmt --check
           cargo clippy --release --all-targets -- -D warnings
           cargo test --release
-          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover-legacy.sh boot.sh debloat.sh install.sh hbr/hbr.sh
+          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover-legacy.sh boot.sh debloat.sh install.sh
           sh -n takeover.sh
           sh -n tools/webosbrew-early.sh
           sh -n standalone/launch.sh
@@ -122,7 +122,7 @@ jobs:
           else
             make native-ipk NIGHTLY="$NIGHTLY"
           fi
-          python3 tools/check-native-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.36_arm.ipk
+          python3 tools/check-native-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.37_arm.ipk
           # the precompiled std would emit an ARMv6 barrier that is SIGILL on the TV
           n=$(~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-objdump -d target/arm-unknown-linux-gnueabi/release/tvlauncher | grep -c p15 || true)
           [ "$n" = 0 ] || { echo "::error::the binary contains $n CP15 instructions"; exit 1; }

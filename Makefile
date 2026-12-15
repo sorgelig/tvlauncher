@@ -40,31 +40,11 @@ $(LIBASS_ARM):
 libass-host:
 	sh tools/build-libass.sh host
 
-# The kernel module that lets the film player send TrueHD and full-rate DTS-HD to a receiver: a release of
-# https://github.com/Mokto/earc_route (GPL-2.0-only), pinned by SHA-256, with its source for the package.
-EARC_VER     = 0.1.0
-EARC_TGZ_SHA = 1c32b01fb30a9d365b51ed0b540c83a6dae045ffae49642176391d9bd03559f5
-EARC_SRC_SHA = 39de8a35e416cb7cc663b6cbf97370743540d6cf1f6f8936752fb2e01c614eb6
-EARC_URL     = https://github.com/Mokto/earc_route/releases/download/v$(EARC_VER)
-EARC_DIR     = build/earc-route-hbr-$(EARC_VER)
-EARC_SRC     = build/earc_route-$(EARC_VER)-source.tar.gz
-$(EARC_DIR)/earc_route-4.4.ko:
-	mkdir -p build
-	curl -fL --retry 3 --retry-all-errors -o build/earc-route-hbr.tar.gz $(EARC_URL)/earc-route-hbr-$(EARC_VER).tar.gz
-	echo "$(EARC_TGZ_SHA)  build/earc-route-hbr.tar.gz" | shasum -a 256 -c -
-	tar -C build -xzf build/earc-route-hbr.tar.gz
-$(EARC_SRC):
-	mkdir -p build
-	curl -fL --retry 3 --retry-all-errors -o $@ $(EARC_URL)/earc_route-$(EARC_VER)-source.tar.gz
-	echo "$(EARC_SRC_SHA)  $@" | shasum -a 256 -c -
-HBR_FILES = $(EARC_DIR)/* hbr/hbr.sh
-
-deploy: arm $(FFMPEG_ARM) $(LIBASS_ARM) $(EARC_DIR)/earc_route-4.4.ko
-	ssh $(TV) 'mkdir -p $(DEST)/lib $(DEST)/hbr && rm -f $(DEST)/tvlauncher.new'
+deploy: arm $(FFMPEG_ARM) $(LIBASS_ARM)
+	ssh $(TV) 'mkdir -p $(DEST)/lib && rm -f $(DEST)/tvlauncher.new'
 	scp $(ARM_BIN) $(TV):$(DEST)/tvlauncher.new
 	scp takeover.sh takeover-legacy.sh debloat.sh boot.sh native-home.py native-home-guard.sh $(TV):$(DEST)/
 	scp build/ffmpeg-arm/*.so.* $(LIBASS_ARM) $(TV):$(DEST)/lib/
-	scp $(HBR_FILES) $(TV):$(DEST)/hbr/
 	ssh $(TV) 'chmod 755 $(DEST)/tvlauncher.new && mv $(DEST)/tvlauncher.new $(DEST)/tvlauncher && sh $(DEST)/takeover.sh prepare'
 
 # The ARM build under QEMU, without a TV (needs Docker).
@@ -82,13 +62,11 @@ off: ; ssh $(TV) sh $(DEST)/takeover.sh off
 # A package for people without the toolchain: the prebuilt binary, the scripts and install.sh.
 VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 PKG     = tvlauncher-$(VERSION)-webos-arm
-native-ipk: arm $(FFMPEG_ARM) $(LIBASS_ARM) $(EARC_DIR)/earc_route-4.4.ko $(EARC_SRC)
-	rm -rf dist/$(PKG) && mkdir -p dist/$(PKG)/lib dist/$(PKG)/hbr
+native-ipk: arm $(FFMPEG_ARM) $(LIBASS_ARM)
+	rm -rf dist/$(PKG) && mkdir -p dist/$(PKG)/lib
 	cp $(ARM_BIN) takeover.sh takeover-legacy.sh debloat.sh boot.sh native-home.py native-home-guard.sh install.sh LICENSE README.md THIRD-PARTY-NOTICES.md dist/$(PKG)/
 	cp build/ffmpeg-arm/*.so.* $(LIBASS_ARM) dist/$(PKG)/lib/
-	cp $(HBR_FILES) dist/$(PKG)/hbr/
-	cp $(EARC_SRC) dist/$(PKG)/
-	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.36_arm.ipk --native --payload dist/$(PKG)
+	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.37_arm.ipk --native --payload dist/$(PKG)
 
 # Extra distribution packages and corresponding library sources are for public releases.
 release: native-ipk

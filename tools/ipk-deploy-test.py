@@ -36,7 +36,7 @@ class Deploy(unittest.TestCase):
         p = patch.object(m.subprocess, "run")
         p.start()
         self.addCleanup(p.stop)
-        self.files = sorted(m.REQUIRED | {"lib/libavformat-plx.so.63", "hbr/hbr.sh"})
+        self.files = sorted(m.REQUIRED | {"lib/libavformat-plx.so.63"})
         self.manifest = self.payload("1")
         # The deployment is run through sudo in CI, as on the TV.
 
@@ -68,8 +68,14 @@ class Deploy(unittest.TestCase):
         m.deploy(self.manifest)
         for name in ("prefs.json", "NOBOOT", "cache.jpg"):
             (self.data / name).write_bytes(b"user data")
+        (self.dest / "hbr").mkdir()
+        (self.dest / "hbr" / "earc_route-4.4.ko").write_bytes(b"old module")
+        old_source = self.dest / "earc_route-0.1.0-source.tar.gz"
+        old_source.write_bytes(b"old source")
         new = self.payload("2")
         self.assertTrue(m.deploy(new))
+        self.assertFalse((self.dest / "hbr").exists())
+        self.assertFalse(old_source.exists())
         self.assertEqual((self.dest / "tvlauncher").read_bytes(), b"2:tvlauncher")
         for name in ("prefs.json", "NOBOOT", "cache.jpg"):
             self.assertEqual((self.data / name).read_bytes(), b"user data")

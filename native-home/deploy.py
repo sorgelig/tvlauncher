@@ -26,8 +26,8 @@ REQUIRED = TOP
 def allowed(name):
     parts = name.split("/")
     if len(parts) == 1:
-        return name in TOP or (name.startswith("earc_route-") and name.endswith("-source.tar.gz"))
-    return (len(parts) == 2 and parts[0] in ("lib", "hbr")
+        return name in TOP
+    return (len(parts) == 2 and parts[0] == "lib"
             and parts[1] not in ("", ".", "..") and not parts[1].startswith("."))
 
 def secure_dir(path):
@@ -101,8 +101,7 @@ def deploy(manifest):
     secure_dir(DEST)
     # Data stays on the larger application partition; never execute code from it.
     secure_dir(DATA)
-    for name in ("lib", "hbr"):
-        secure_dir(DEST / name)
+    secure_dir(DEST / "lib")
     marker = DEST / MARKER
     if trusted_marker(marker) == manifest and all(
             trusted_file(DEST / n, v) for n, v in files.items()):
@@ -130,8 +129,16 @@ def deploy(manifest):
         # The executable is published last. No process is launched until the whole set is ready.
         for name in sorted(files, key=lambda n: (n == "tvlauncher", n)):
             os.replace(str(stage / name), str(DEST / name))
-        for name in ("lib", "hbr"):
-            sync_dir(DEST / name)
+        # Retire the old bundled installer and source archives, not a separately installed module.
+        old_hbr = DEST / "hbr"
+        if old_hbr.is_symlink():
+            old_hbr.unlink()
+        elif old_hbr.is_dir():
+            shutil.rmtree(old_hbr)
+        for old in DEST.glob("earc_route-*-source.tar.gz"):
+            if old.is_file() or old.is_symlink():
+                old.unlink()
+        sync_dir(DEST / "lib")
         sync_dir(DEST)
         prepare()
         # Restart an existing watcher so it loads the newly deployed code.
