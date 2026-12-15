@@ -1,0 +1,185 @@
+name: C4 webOS 25 release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and validate without publishing (IPK-only artifact)
+        type: boolean
+        default: false
+      prerelease:
+        description: Mark the GitHub release as a prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: c4-webos25-release
+  cancel-in-progress: false
+
+env:
+  # The TV build needs nightly for -Zbuild-std. Pinned so a new nightly cannot break a release by surprise.
+  NIGHTLY: nightly-2026-11-21
+  # webosbrew's toolchain, the same revision Native Jelly uses. No linux-x86_64 build is published, hence the arm64 runner.
+  NDK_REL: webos-d7ed7ee.6
+  NDK_SHA256: 45a2d12ff557457d92cde4fddaa77a6f1090fca03adc43bb74397e5e0c379501
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/c4_webos25'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve native release version
+        id: version
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json,re; v=json.load(open("native-home/appinfo.json"))["version"]; assert re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", v), v; print(v)')
+          tag="c4-v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ipk=dist/org.sorgelig.tvlauncher.home_${version}_arm.ipk" >> "$GITHUB_OUTPUT"
+          if [ "$DRY_RUN" != true ] && git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo "::error::Tag $tag already exists. Bump native-home/appinfo.json before publishing another release."
+            exit 1
+          fi
+
+      - name: Packages for the checks
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev pkg-config shellcheck clang lld
+
+      - name: Checks
+        run: |
+          cargo fmt --check
+          cargo clippy --release --all-targets -- -D warnings
+          cargo test --release
+          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover-legacy.sh boot.sh debloat.sh install.sh hbr/hbr.sh
+          sh -n takeover.sh
+          sh -n tools/webosbrew-early.sh
+          sh -n standalone/launch.sh
+          python3 tools/build-standalone-ipk.py /tmp/tvlauncher-icon-test.ipk
+          python3 tools/build-standalone-ipk.py /tmp/tvlauncher-native-test.ipk --native
+          python3 tools/native-home-test.py
+          sudo python3 tools/ipk-deploy-test.py
+          sh -n native-home-guard.sh
+          sh -n native-home/supervisor.sh
+          sh tools/debloat-test.sh
+          sh tools/early-test.sh
+
+      - name: webOS NDK (cached)
+        id: ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/webos-ndk
+          # relocate-sdk.sh bakes absolute paths into the toolchain, so the path must be the same at restore.
+          key: webos-ndk-${{ env.NDK_REL }}
+
+      - name: webOS NDK (download)
+        if: steps.ndk.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/webos-ndk
+          f=arm-webos-linux-gnueabi_sdk-buildroot_linux-aarch64.tar.bz2
+          curl -fL --retry 3 --retry-all-errors -o /tmp/ndk.tar.bz2 "https://github.com/webosbrew/native-toolchain/releases/download/$NDK_REL/$f"
+          echo "$NDK_SHA256  /tmp/ndk.tar.bz2" | sha256sum -c -
+          tar xjf /tmp/ndk.tar.bz2 -C ~/webos-ndk
+          (cd ~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot && ./relocate-sdk.sh)
+
+      - name: FFmpeg for the TV (cached)
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ffmpeg-arm
+            build/ffmpeg-*.tar.xz
+          key: ffmpeg-arm-${{ hashFiles('tools/build-ffmpeg.sh') }}
+
+      - name: FFmpeg for the TV (build)
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: sh tools/build-ffmpeg.sh arm
+
+      - name: libass for the TV (cached)
+        id: libass
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/libass-arm
+            build/libass-src
+          key: libass-arm-${{ hashFiles('tools/build-libass.sh') }}
+
+      - name: libass for the TV (build)
+        if: steps.libass.outputs.cache-hit != 'true'
+        run: sh tools/build-libass.sh arm
+
+      - name: Rust nightly with rust-src
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
+
+      - name: Package and validate
+        env:
+          IPK: ${{ steps.version.outputs.ipk }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = true ]; then
+            make native-ipk NIGHTLY="$NIGHTLY"
+          else
+            make native-release NIGHTLY="$NIGHTLY"
+          fi
+          python3 tools/check-native-ipk.py "$IPK"
+          # The precompiled std would emit an ARMv6 barrier that is SIGILL on the TV.
+          n=$(~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-objdump -d target/arm-unknown-linux-gnueabi/release/tvlauncher | grep -c p15 || true)
+          [ "$n" = 0 ] || { echo "::error::the binary contains $n CP15 instructions"; exit 1; }
+          if [ "$DRY_RUN" != true ]; then
+            # Refuse to publish an IPK without its corresponding sources.
+            test -s dist/libass-sources.tar.xz
+            for source in dist/ffmpeg-*.tar.xz; do test -s "$source"; done
+            (cd dist && sha256sum "$(basename "$IPK")" ffmpeg-*.tar.xz libass-sources.tar.xz > SHA256SUMS)
+          fi
+
+      - name: Upload test IPK (dry run only)
+        if: inputs.dry_run
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.version.outputs.ipk }}
+          if-no-files-found: error
+          archive: false
+
+      - name: Publish C4 release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          IPK: ${{ steps.version.outputs.ipk }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # Never overwrite an existing release or tag, including one made during this build.
+          git fetch --tags origin
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            echo "::error::Tag $TAG already exists."
+            exit 1
+          fi
+          base=$(git describe --tags --match 'c4-v[0-9]*' --abbrev=0 "$GITHUB_SHA" 2>/dev/null || echo 28cbf12e489d2af2ab38715ff334e648a1ed3c9f)
+          {
+            printf 'Native TVLauncher for rooted LG C4 / webOS 25.\n\n'
+            printf 'Install the native Home IPK with webOS Dev Manager. Read the [installation and recovery guide](https://github.com/%s/blob/%s/docs/native-home.md) before enabling Start as Home.\n\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf '## Changes\n\n'
+            git log --reverse --format='- %s' "$base..$GITHUB_SHA"
+          } > /tmp/c4-release-notes.md
+          flags=(--latest)
+          if [ "$PRERELEASE" = true ]; then
+            flags=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG" "$IPK" dist/SHA256SUMS dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz \
+            --target "$GITHUB_SHA" --title "TVLauncher C4 / webOS 25 v$VERSION" \
+            --notes-file /tmp/c4-release-notes.md "${flags[@]}"

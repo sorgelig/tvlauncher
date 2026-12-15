@@ -1,8 +1,9 @@
 # Third-party notices
 
-CI builds provide the corresponding FFmpeg and subtitle-library archives as a separate
-`tvlauncher-library-sources` artifact alongside `tvlauncher-webos-arm` in the same
-workflow run. Tagged releases still attach both archives next to the package.
+Public C4 releases attach the corresponding FFmpeg and subtitle-library source
+archives next to the self-contained native IPK. Development builds upload only
+the test IPK; the exact library source versions, checksums and build recipes
+are listed below.
 
 ## FFmpeg (the film player)
 

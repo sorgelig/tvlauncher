@@ -1,16 +1,16 @@
 # tvlauncher
 
-For the optional webOS 25 native Home mode, see [Native Home](docs/native-home.md).
+This branch provides the native Home mode tested on LG C4 / webOS 25. See [Native Home](docs/native-home.md) for installation and recovery, and [C4 releases](docs/c4-release.md) for the release process.
 
 **A native Home screen and media player for rooted LG webOS TVs.**
 
 Press Home to pick up where you left off on Jellyfin or Plex, see what’s on live TV, or launch an app. tvlauncher puts them on one remote-friendly screen with an Android TV-style layout. Written in Rust, it draws through LG’s SDL2 and OpenGL ES stack without a browser or WebView.
 
-[**Download a release**](https://github.com/Mokto/tvlauncher/releases) · [Installation and rollback](#install-on-your-tv) · [Screenshots](#screenshots) · [User and developer guide](docs/guide.md)
+[**Download a C4 release**](https://github.com/sorgelig/tvlauncher/releases) · [Installation and rollback](#install-on-your-tv) · [Screenshots](#screenshots) · [User and developer guide](docs/guide.md)
 
 ![tvlauncher Home with a movie backdrop, Continue watching cards with progress bars, and an app row](docs/home.png)
 
-*Desktop simulator with real movie and TV titles, generated artwork and fictional watch history. Developed on an LG C1 running webOS 6.5.3; other models and webOS versions are unverified.*
+*Desktop simulator with real movie and TV titles, generated artwork and fictional watch history. The upstream project was developed on an LG C1 running webOS 6.5.3; this branch has been tested on an LG C4 running webOS 25 (firmware 33.31.24). Other models and firmware versions are unverified.*
 
 ## What you can do
 
@@ -26,9 +26,19 @@ Press Home to pick up where you left off on Jellyfin or Plex, see what’s on li
 
 ## Install on your TV
 
-This fork adds experimental LG C4 / webOS 25 support. See [the C4 integration notes](docs/webos25.md) for tested behavior, installation, early startup and rollback.
+### LG C4 / webOS 25 (recommended)
 
-You need a **rooted LG TV with the Homebrew Channel** and **root SSH access with a key**. This replaces the Home screen; it’s not a store app. The guide describes the `main` branch. Check the [release notes](CHANGELOG.md) for what’s in your download.
+You need a **rooted LG TV with the Homebrew Channel**, Python 3 and SSH for emergency recovery. This replaces the Home screen; it is not a store app.
+
+1. Download the `org.sorgelig.tvlauncher.home_<version>_arm.ipk` from this fork's [C4 releases](https://github.com/sorgelig/tvlauncher/releases).
+2. Install it with webOS Dev Manager and launch tvlauncher from LG Home.
+3. In **Settings → This TV → Startup**, enable **Start as Home** if desired.
+
+The IPK includes the native launcher, libraries and deployment scripts. For upgrades, install the newer IPK and launch it. User settings are preserved. Read [Native Home](docs/native-home.md) for safe uninstall, startup, recovery and prerequisites before enabling Home takeover.
+
+### Legacy installation
+
+For the upstream legacy installation method, see [the C4 integration notes](docs/webos25.md) and [upstream releases](https://github.com/Mokto/tvlauncher/releases). The following instructions describe the legacy tarball, not the C4 release IPK.
 
 1. Download `tvlauncher-<version>-webos-arm.tar.gz` from [Releases](https://github.com/Mokto/tvlauncher/releases) and unpack it.
 2. From the unpacked directory, run `./install.sh root@<tv-ip> on`. It copies the files to `/media/developer/tvlauncher` and activates tvlauncher as Home for this boot. No toolchain needed.

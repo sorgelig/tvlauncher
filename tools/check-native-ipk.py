@@ -6,7 +6,10 @@ from pathlib import Path
 import sys
 import tarfile
 
-raw = Path(sys.argv[1]).read_bytes()
+ipk = Path(sys.argv[1])
+expected = json.loads((Path(__file__).resolve().parent.parent / "native-home/appinfo.json").read_text())
+assert ipk.name == f"{expected['id']}_{expected['version']}_arm.ipk", ipk.name
+raw = ipk.read_bytes()
 assert raw.startswith(b"!<arch>\n")
 members = {}
 i = 8
@@ -18,13 +21,19 @@ while i < len(raw):
     members[name] = raw[i+60:i+60+size]
     i += 60 + size + size % 2
 assert set(members) == {"debian-binary", "control.tar.gz", "data.tar.gz"}
-prefix = "./usr/palm/applications/org.sorgelig.tvlauncher.home/"
+with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"])) as t:
+    control = t.extractfile("./control").read().decode().splitlines()
+    assert f"Package: {expected['id']}" in control
+    assert f"Version: {expected['version']}" in control
+    assert "Architecture: arm" in control
+prefix = "./usr/palm/applications/" + expected["id"] + "/"
 with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as t:
     names = set(t.getnames())
     def get(name):
         return t.extractfile(prefix + name).read()
     info = json.loads(get("appinfo.json"))
-    assert info["version"] == "0.1.34"
+    assert info["id"] == expected["id"]
+    assert info["version"] == expected["version"]
     for name in ["native-probe", "payload/tvlauncher"]:
         data = get(name)
         assert data[:4] == b"\x7fELF" and data[4] == 1 and data[18:20] == b"\x28\x00"
