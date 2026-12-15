@@ -133,6 +133,12 @@ pub struct Title {
 }
 
 impl Title {
+    pub(crate) fn backdrop_request(&self, pre: &str, src: &Source) -> Option<(String, String)> {
+        let tag = self.backdrop.as_deref()?;
+        let path = title_pic(pre, 'b', &self.id, self.key.as_deref(), tag)?;
+        Some((src.url(&self.id, true, tag)?, path))
+    }
+
     pub fn from_watch(id: &str, item: &Item) -> Self {
         let sub = item.sub.as_deref().unwrap_or_default();
         let (meta, overview) = sub.split_once('\n').unwrap_or((sub, ""));
