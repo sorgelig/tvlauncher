@@ -6,12 +6,12 @@ set -e
 TV=${1:?usage: ./install.sh root@<tv-ip> [on]}
 HERE=$(cd "$(dirname "$0")" && pwd)
 DEST=/media/developer/tvlauncher
-for f in tvlauncher takeover.sh debloat.sh boot.sh; do
+for f in tvlauncher takeover.sh takeover-legacy.sh debloat.sh boot.sh; do
   [ -f "$HERE/$f" ] || { echo "$f is missing next to install.sh. A source checkout has no binary: use 'make deploy'."; exit 1; }
 done
 ssh "$TV" "mkdir -p $DEST && rm -f $DEST/tvlauncher.new"
 scp -q "$HERE/tvlauncher" "$TV:$DEST/tvlauncher.new"
-scp -q "$HERE/takeover.sh" "$HERE/debloat.sh" "$HERE/boot.sh" "$TV:$DEST/"
+scp -q "$HERE/takeover.sh" "$HERE/takeover-legacy.sh" "$HERE/debloat.sh" "$HERE/boot.sh" "$TV:$DEST/"
 # the film player's FFmpeg libraries
 if [ -d "$HERE/lib" ]; then
   ssh "$TV" "mkdir -p $DEST/lib"
@@ -22,10 +22,10 @@ if [ -d "$HERE/hbr" ]; then
   ssh "$TV" "mkdir -p $DEST/hbr"
   scp -q "$HERE"/hbr/* "$TV:$DEST/hbr/"
 fi
-ssh "$TV" "chmod 755 $DEST/tvlauncher.new $DEST/takeover.sh $DEST/boot.sh && mv $DEST/tvlauncher.new $DEST/tvlauncher"
+ssh "$TV" "chmod 755 $DEST/tvlauncher.new $DEST/takeover.sh $DEST/boot.sh && mv $DEST/tvlauncher.new $DEST/tvlauncher && sh $DEST/takeover.sh prepare"
 # the mount pins the old file, so a running launcher is switched off and on again
 if ssh "$TV" "[ -f /tmp/tvlauncher-home ]"; then
-  ssh "$TV" "sh $DEST/takeover.sh off; sh $DEST/takeover.sh on"
+  ssh "$TV" "sh $DEST/takeover.sh off && sh $DEST/takeover.sh on"
   echo "Updated and restarted."
 elif [ "$2" = on ]; then
   ssh "$TV" "sh $DEST/takeover.sh on"

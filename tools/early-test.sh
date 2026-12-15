@@ -5,7 +5,8 @@ set -e
 H=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/d" "$T/web/init.d"
-cp "$H/takeover.sh" "$H/boot.sh" "$T/d/"
+cp "$H/takeover-legacy.sh" "$T/d/takeover.sh"
+cp "$H/boot.sh" "$T/d/"
 echo '[{"handler":"a","file":"/x.js"},{"handler":"b","file":"/y.js"}]' > "$T/list"
 cat > "$T/bin/luna-send" <<X
 #!/bin/sh

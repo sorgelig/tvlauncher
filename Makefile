@@ -62,10 +62,10 @@ HBR_FILES = $(EARC_DIR)/* hbr/hbr.sh
 deploy: arm $(FFMPEG_ARM) $(LIBASS_ARM) $(EARC_DIR)/earc_route-4.4.ko
 	ssh $(TV) 'mkdir -p $(DEST)/lib $(DEST)/hbr && rm -f $(DEST)/tvlauncher.new'
 	scp $(ARM_BIN) $(TV):$(DEST)/tvlauncher.new
-	scp takeover.sh debloat.sh boot.sh $(TV):$(DEST)/
+	scp takeover.sh takeover-legacy.sh debloat.sh boot.sh $(TV):$(DEST)/
 	scp build/ffmpeg-arm/*.so.* $(LIBASS_ARM) $(TV):$(DEST)/lib/
 	scp $(HBR_FILES) $(TV):$(DEST)/hbr/
-	ssh $(TV) 'chmod 755 $(DEST)/tvlauncher.new && mv $(DEST)/tvlauncher.new $(DEST)/tvlauncher'
+	ssh $(TV) 'chmod 755 $(DEST)/tvlauncher.new && mv $(DEST)/tvlauncher.new $(DEST)/tvlauncher && sh $(DEST)/takeover.sh prepare'
 
 # The ARM build under QEMU, without a TV (needs Docker).
 qemu: arm
@@ -84,7 +84,7 @@ VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 PKG     = tvlauncher-$(VERSION)-webos-arm
 release: arm $(FFMPEG_ARM) $(LIBASS_ARM) $(EARC_DIR)/earc_route-4.4.ko $(EARC_SRC)
 	rm -rf dist/$(PKG) && mkdir -p dist/$(PKG)/lib dist/$(PKG)/hbr
-	cp $(ARM_BIN) takeover.sh debloat.sh boot.sh install.sh LICENSE README.md THIRD-PARTY-NOTICES.md dist/$(PKG)/
+	cp $(ARM_BIN) takeover.sh takeover-legacy.sh debloat.sh boot.sh install.sh LICENSE README.md THIRD-PARTY-NOTICES.md dist/$(PKG)/
 	cp build/ffmpeg-arm/*.so.* $(LIBASS_ARM) dist/$(PKG)/lib/
 	tar -C build/libass-src -cJf dist/libass-sources.tar.xz .
 	cp $(HBR_FILES) dist/$(PKG)/hbr/
