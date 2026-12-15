@@ -494,6 +494,8 @@ fn video_refusal_on(name: &str, profile: c_int, bits: c_int, has: fn(&str) -> bo
         // MPEG-2 Main/Simple are long-standing LG file playback formats.
         "mpeg2video" if matches!(profile, 4 | 5 | -99 | -1) && bits <= 8 => None,
         "mpeg2video" => Some(format!("the TV does not decode MPEG-2 profile {profile} ({bits} bit)")),
+        "mpeg4" if matches!(profile, 0 | 15 | -99 | -1) && bits <= 8 => None,
+        "mpeg4" => Some(format!("the TV does not decode MPEG-4 profile {profile} ({bits} bit)")),
         other => Some(format!("the TV does not decode {other} in a film file")),
     }
 }
@@ -553,6 +555,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
                 let codec = match name.as_str() {
                     "hevc" => Codec::H265,
                     "mpeg2video" => Codec::Mpeg2,
+                    "mpeg4" => Codec::Mpeg4,
                     "av1" => Codec::Av1,
                     "vp9" => Codec::Vp9,
                     _ => Codec::H264,
@@ -574,6 +577,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
                 let ch = (*cp).ch_layout.nb_channels;
                 let how = match name.as_str() {
                     "aac" => How::Direct(Codec::Aac),
+                    "mp3" => How::Direct(Codec::Mp3),
                     "ac3" => How::Direct(Codec::Ac3),
                     "eac3" => How::Direct(Codec::Eac3),
                     "truehd" | "mlp" | "flac" | "alac" | "vorbis" | "pcm_s16le" | "pcm_s16be" | "pcm_s24le"
@@ -1190,6 +1194,87 @@ unsafe fn pts_ns(f: &Fns, pkt: *const AVPacket, st: *mut AVStream) -> Option<i64
     (t != AV_NOPTS_VALUE).then(|| (f.av_rescale_q)(t, stream_time_base(st), NS_TB))
 }
 
+// AVI may interleave hundreds of milliseconds of audio before the first
+// video keyframe. Keep a bounded packet queue until we know the common
+// presentation origin, rather than dropping this audio by file order.
+struct AudioPreroll<'a> {
+    f: &'a Fns,
+    packets: VecDeque<(*mut AVPacket, i64, usize)>,
+    bytes: usize,
+}
+
+impl<'a> AudioPreroll<'a> {
+    fn new(f: &'a Fns) -> Self {
+        Self {
+            f,
+            packets: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    unsafe fn push(&mut self, pkt: *const AVPacket, pts: i64) -> Result<(), String> {
+        let n = (*pkt).size.max(0) as usize;
+        // Audio only; comfortably covers typical 0.5 s AVI preload,
+        // but bounds pathological files or long gaps before a keyframe.
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        const MAX_PACKETS: usize = 1024;
+        if n == 0 || n > MAX_BYTES {
+            return Ok(());
+        }
+        while self.bytes + n > MAX_BYTES || self.packets.len() >= MAX_PACKETS {
+            if let Some((mut p, _, size)) = self.packets.pop_front() {
+                (self.f.av_packet_free)(&mut p);
+                self.bytes -= size;
+            }
+        }
+        let p = (self.f.av_packet_clone)(pkt);
+        if p.is_null() {
+            return Err("Audio preload packet allocation failed".into());
+        }
+        self.packets.push_back((p, pts, n));
+        self.bytes += n;
+        Ok(())
+    }
+
+    unsafe fn drain(&mut self, m: &mut tsmux::Mux<'_>, tb: AVRational, base: i64) -> Result<u32, String> {
+        let mut count = 0;
+        let mut first = None;
+        let mut last = 0;
+        while let Some((mut p, pts, n)) = self.packets.pop_front() {
+            self.bytes -= n;
+            // The keyframe sets the playback origin, not AVI file order.
+            let result = if pts >= base - 40_000_000 {
+                first.get_or_insert(pts);
+                last = pts;
+                count += 1;
+                m.packet(p, tb, 1, base, &[])
+            } else {
+                Ok(())
+            };
+            (self.f.av_packet_free)(&mut p);
+            result?;
+        }
+        if let Some(first) = first {
+            log(&format!(
+                "ff: preserved {count} pre-key audio packets, {}..{} ms relative to video",
+                (first - base) / 1_000_000,
+                (last - base) / 1_000_000
+            ));
+        }
+        Ok(count)
+    }
+}
+
+impl Drop for AudioPreroll<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            while let Some((mut p, _, _)) = self.packets.pop_front() {
+                (self.f.av_packet_free)(&mut p);
+            }
+        }
+    }
+}
+
 /// Reads the file from `at_ns` and queues what it finds, until the queue is closed, the file ends or it fails.
 /// MPEG-2 pictures are already elementary stream data, not length-prefixed
 /// NAL units. A Matroska CodecPrivate can carry the sequence header separately.
@@ -1200,6 +1285,17 @@ fn mpeg2_picture(data: &[u8], key: bool, extra: &[u8], out: &mut Vec<u8>) {
         out.extend_from_slice(extra);
     }
     out.extend_from_slice(data);
+}
+
+fn needs_sequence_header(codec: Codec, extra: &[u8], data: &[u8]) -> bool {
+    match codec {
+        Codec::Mpeg2 => extra.starts_with(&[0, 0, 1, 0xb3]) && !data.windows(4).any(|w| w == [0, 0, 1, 0xb3]),
+        Codec::Mpeg4 => {
+            let has_vol = |d: &[u8]| d.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 0xf0 == 0x20);
+            has_vol(extra) && !has_vol(data)
+        }
+        _ => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1254,9 +1350,9 @@ unsafe fn run(
         .find(|a| a.stream == audio)
         .map(|a| a.how)
         .ok_or("no such audio track")?;
-    let local_ts = video.codec == Codec::Mpeg2;
-    if local_ts && !matches!(a_how, How::Direct(Codec::Aac | Codec::Ac3 | Codec::Eac3)) {
-        return Err("Local MPEG-TS currently requires AAC, AC3 or EAC3 audio.".into());
+    let local_ts = video.codec.container();
+    if local_ts && !matches!(a_how, How::Direct(Codec::Aac | Codec::Ac3 | Codec::Eac3 | Codec::Mp3)) {
+        return Err("Local container remux currently requires AAC, AC3, EAC3 or MP3 audio.".into());
     }
     let adts = (!local_ts && a_how == How::Direct(Codec::Aac))
         .then(|| adts_params(acp))
@@ -1297,11 +1393,21 @@ unsafe fn run(
         }
     }
 
-    let mut mux = if local_ts {
+    let mp4 = video.codec == Codec::Mpeg4;
+    let mut repair: Option<super::packed_mpeg4::Repair<'_>> = None;
+    // MPEG-4 waits for the first key packet, as some AVI files only carry the
+    // packed flag there, not in codec extradata. MPEG-2 stays on its usual path.
+    let mut mux = if local_ts && !mp4 {
         log(&format!(
             "ff: local MPEG-TS remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
         ));
-        Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize])?)
+        Some(tsmux::Mux::open(
+            f,
+            streams[vstream],
+            streams[audio as usize],
+            false,
+            false,
+        )?)
     } else {
         None
     };
@@ -1352,6 +1458,7 @@ unsafe fn run(
         })
     });
     let mut base: Option<i64> = None;
+    let mut audio_preroll = AudioPreroll::new(f);
     let mut au_buf: Vec<u8> = Vec::new();
     let mut converted: Vec<(i64, Vec<u8>)> = vec![];
     let (mut videos, mut audios, mut subs_n) = (0u32, 0u32, 0u32);
@@ -1366,6 +1473,11 @@ unsafe fn run(
             }
             break if r == AVERROR_EOF {
                 if let Some(m) = mux.as_mut() {
+                    if let (Some(r), Some(b)) = (repair.as_mut(), base) {
+                        if let Err(e) = r.finish(m, b) {
+                            break 'read Err(e);
+                        }
+                    }
                     if let Err(e) = m.finish() {
                         break 'read Err(e);
                     }
@@ -1394,7 +1506,13 @@ unsafe fn run(
         };
         let pts = pts_ns(f, pkt, st);
         let mut alive = true;
-        if si == vstream && local_ts {
+        if mp4 && si as i32 == audio && base.is_none() {
+            if let Some(pts) = pts {
+                if let Err(e) = audio_preroll.push(pkt, pts) {
+                    break Err(e);
+                }
+            }
+        } else if si == vstream && local_ts {
             if let Some(pts) = pts {
                 let key = (*pkt).flags & AV_PKT_FLAG_KEY != 0;
                 if base.is_none() && key {
@@ -1402,13 +1520,43 @@ unsafe fn run(
                     alive = q.push(Feed::Base(pts));
                 }
                 if let Some(b) = base.filter(|b| alive && pts >= *b && !data.is_empty()) {
-                    let prefix =
-                        if key && ed.starts_with(&[0, 0, 1, 0xb3]) && !data.windows(4).any(|w| w == [0, 0, 1, 0xb3]) {
+                    if mux.is_none() {
+                        let packed = super::packed_mpeg4::packed_tag(ed)
+                            || super::packed_mpeg4::packed_tag(data)
+                            || super::packed_mpeg4::multiple_vops(data);
+                        if packed {
+                            match super::packed_mpeg4::Repair::open(f, vcp, stream_time_base(st)) {
+                                Ok(r) => repair = Some(r),
+                                Err(e) => break Err(e),
+                            }
+                            log("ff: MPEG-4 packed bitstream repair active");
+                        }
+                        log(&format!(
+                            "ff: local fragmented MP4 remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
+                        ));
+                        match tsmux::Mux::open(f, st, streams[audio as usize], true, packed) {
+                            Ok(mut m) => {
+                                match audio_preroll.drain(&mut m, stream_time_base(streams[audio as usize]), b) {
+                                    Ok(n) => audios += n,
+                                    Err(e) => break Err(e),
+                                }
+                                mux = Some(m);
+                            }
+                            Err(e) => break Err(e),
+                        }
+                    }
+                    let m = mux.as_mut().unwrap();
+                    let result = if let Some(r) = repair.as_mut() {
+                        r.push(pkt, m, b)
+                    } else {
+                        let prefix = if key && needs_sequence_header(video.codec, ed, data) {
                             ed
                         } else {
                             &[]
                         };
-                    if let Err(e) = mux.as_mut().unwrap().packet(pkt, stream_time_base(st), 0, b, prefix) {
+                        m.packet(pkt, stream_time_base(st), 0, b, prefix)
+                    };
+                    if let Err(e) = result {
                         break Err(e);
                     }
                     videos += 1;
