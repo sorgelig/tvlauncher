@@ -95,6 +95,112 @@ class NativeHome(unittest.TestCase):
         self.assertTrue(m.ENABLED.exists())
         self.assertTrue(m.PROFILE.exists())
 
+    def test_uninstall_grace_and_upgrade(self):
+        root = m.STATE
+        apps = root / "apps"
+        apps.mkdir()
+        app = apps / m.APP
+        app.mkdir()
+        info = app / "appinfo.json"
+        with patch.object(m, "APPINFO", info), patch.object(m, "uninstall", return_value=True) as remove:
+            with patch.object(m.time, "monotonic", return_value=100):
+                self.assertEqual(m.watch_step(None), (100, False))
+            with patch.object(m.time, "monotonic", return_value=159):
+                self.assertEqual(m.watch_step(100), (100, False))
+            info.touch()
+            self.assertEqual(m.watch_step(100), (None, False))
+            info.unlink()
+            with patch.object(m.time, "monotonic", return_value=200):
+                self.assertEqual(m.watch_step(100), (100, True))
+            remove.assert_called_once()
+            app.rmdir()
+            apps.rmdir()
+            self.assertEqual(m.watch_step(100), (None, False))
+
+    def test_uninstall_restores_before_cleanup(self):
+        m.enable()
+        with patch.object(m, "SUPERVISOR_LOCK", m.STATE / "supervisor.lock"), \
+                patch.object(m, "package_missing", return_value=True), \
+                patch.object(m, "luna"), \
+                patch.object(m, "cleanup_runtime", side_effect=lambda: self.assertTrue(m.verify(m.LG))) as cleanup:
+            self.assertTrue(m.uninstall())
+            cleanup.assert_called_once()
+        self.assertFalse(m.ENABLED.exists())
+        self.assertIn(("launch", m.LG), self.calls)
+
+    def test_uninstall_restores_home_while_supervisor_busy(self):
+        m.enable()
+        lock = m.STATE / "supervisor.lock"
+        with lock.open("a") as f:
+            m.fcntl.flock(f, m.fcntl.LOCK_EX)
+            with patch.object(m, "SUPERVISOR_LOCK", lock), \
+                    patch.object(m, "package_missing", return_value=True), \
+                    patch.object(m, "luna"), patch.object(m, "cleanup_runtime") as cleanup:
+                self.assertFalse(m.uninstall())
+                cleanup.assert_not_called()
+                self.assertTrue(m.verify(m.LG))
+                self.assertFalse(m.ENABLED.exists())
+        with patch.object(m, "SUPERVISOR_LOCK", lock), \
+                patch.object(m, "package_missing", return_value=True), \
+                patch.object(m, "luna"), patch.object(m, "cleanup_runtime") as cleanup:
+            self.assertTrue(m.uninstall())
+            cleanup.assert_called_once()
+
+    def test_uninstall_without_home_enabled(self):
+        with patch.object(m, "SUPERVISOR_LOCK", m.STATE / "supervisor.lock"), \
+                patch.object(m, "package_missing", return_value=True), \
+                patch.object(m, "luna"), patch.object(m, "cleanup_runtime") as cleanup:
+            self.assertTrue(m.uninstall())
+            cleanup.assert_called_once()
+        self.assertEqual(self.calls, [])
+
+    def test_failed_stock_launch_retains_recovery_state(self):
+        m.enable()
+        with patch.object(m, "launch", side_effect=RuntimeError("temporary LS2 failure")):
+            with self.assertRaises(RuntimeError):
+                m.disable(show=True)
+        self.assertTrue(m.ENABLED.exists())
+        self.assertFalse(m.PROFILE.exists())
+        m.disable(show=True)
+        self.assertFalse(m.ENABLED.exists())
+
+    def test_self_uninstall_order(self):
+        m.enable()
+        with patch.object(m, "RUNTIME", m.D), patch.object(m, "luna",
+                side_effect=lambda uri, args: self.calls.append((uri, args))):
+            m.self_uninstall()
+        self.assertTrue(m.verify(m.LG))
+        self.assertFalse(m.ENABLED.exists())
+        self.assertEqual(self.calls[-2:], [
+            ("launch", m.LG),
+            ("luna://com.webos.appInstallService/remove", {"id": m.APP})])
+
+    def test_self_uninstall_refuses_when_stock_launch_fails(self):
+        m.enable()
+        with patch.object(m, "RUNTIME", m.D), patch.object(m, "luna") as remove, \
+                patch.object(m, "launch", side_effect=RuntimeError("LG Home unavailable")):
+            with self.assertRaises(RuntimeError):
+                m.self_uninstall()
+            remove.assert_not_called()
+        self.assertTrue(m.ENABLED.exists())
+
+    def test_self_uninstall_with_home_off(self):
+        with patch.object(m, "RUNTIME", m.D), patch.object(m, "luna",
+                side_effect=lambda uri, args: self.calls.append((uri, args))):
+            m.self_uninstall()
+        self.assertEqual(self.calls, [
+            ("launch", m.LG),
+            ("luna://com.webos.appInstallService/remove", {"id": m.APP})])
+
+    def test_lightweight_poll_skips_home_services(self):
+        m.enable()
+        with patch.object(m, "package_missing", return_value=False), \
+                patch.object(m, "present", return_value=True), \
+                patch.object(m, "installed") as installed, patch.object(m, "luna") as luna:
+            self.assertEqual(m.watch_step(None, check_home=False), (None, False))
+            installed.assert_not_called()
+            luna.assert_not_called()
+
     def test_crash_rollback(self):
         m.enable()
         for _ in range(3):

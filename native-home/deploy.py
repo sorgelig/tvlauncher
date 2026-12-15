@@ -108,6 +108,8 @@ def deploy(manifest):
             trusted_file(DEST / n, v) for n, v in files.items()):
         if not ROLE.is_file() or not LS_MANIFEST.is_file():
             prepare()
+        subprocess.run(["python3", str(DEST / "native-home.py"), "repair-hook"],
+                       cwd=str(DEST), timeout=25, check=True)
         print("IPK payload already installed", flush=True)
         return False
     print("Deploying IPK payload " + manifest["version"], flush=True)
@@ -132,8 +134,8 @@ def deploy(manifest):
             sync_dir(DEST / name)
         sync_dir(DEST)
         prepare()
-        # Migrate the known old guard hook only if native Home was already enabled.
-        subprocess.run(["python3", str(DEST / "native-home.py"), "repair-hook"],
+        # Restart an existing watcher so it loads the newly deployed code.
+        subprocess.run(["python3", str(DEST / "native-home.py"), "restart-hook"],
                        cwd=str(DEST), timeout=25, check=True)
         record = stage / "marker"
         with record.open("x") as f:
