@@ -601,6 +601,8 @@ pub fn dts_iec61937(core: &[u8]) -> Option<Vec<u8>> {
 pub enum Mode {
     /// Not at all: the audio is sent or converted as for any film.
     Off,
+    /// Native DTS core elementary stream: no silent E-AC-3 carrier or PCM wrapping.
+    NativeDts,
     /// DTS, DTS-HD and DTS:X as type IV bursts on the DD+ carrier.
     Dts,
     /// The DTS core as IEC 61937 in a stereo PCM stream.
@@ -619,6 +621,7 @@ pub enum Kind {
 
 static SETTING: AtomicBool = AtomicBool::new(false);
 static RECEIVER: AtomicBool = AtomicBool::new(false);
+static NATIVE_DTS: AtomicBool = AtomicBool::new(false);
 
 /// Sets the owner's switch, and reads the TV's sound output now: the audio only goes unconverted to ARC or optical.
 /// TV speakers, headphones and Bluetooth would play the bursts as full-scale noise, so nothing counts as a receiver
@@ -626,6 +629,36 @@ static RECEIVER: AtomicBool = AtomicBool::new(false);
 pub fn configure(setting: bool) {
     SETTING.store(setting, Ordering::Release);
     RECEIVER.store(setting && sound_output_is_receiver(), Ordering::Release);
+    let dir = std::path::Path::new("/media/developer/tvlauncher");
+    let native = !dir.join("LEGACY_DTS").exists() && (dir.join("NATIVE_DTS").exists() || tv_has_native_dts());
+    NATIVE_DTS.store(native, Ordering::Release);
+    crate::sdl::log(&format!("lossless: native DTS {native}"));
+}
+
+fn tv_has_native_dts() -> bool {
+    let table: serde_json::Value = std::fs::read("/etc/umediaserver/device_codec_capability_config.json")
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    advertises_dts(&table)
+}
+
+fn advertises_dts(table: &serde_json::Value) -> bool {
+    table["audioCodecs"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("DTS"))
+        })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn native_dts_requires_audio_capability() {
+    assert!(advertises_dts(&serde_json::json!({"audioCodecs":[{"name":"DTS"}]})));
+    assert!(!advertises_dts(&serde_json::json!({"audioCodecs":[{"name":"AC3"}]})));
+    assert!(!advertises_dts(&serde_json::json!({"videoCodecs":[{"name":"DTS"}]})));
 }
 
 fn sound_output_is_receiver() -> bool {
@@ -669,7 +702,7 @@ fn receiver_in(reply: &str) -> bool {
 
 /// Whether a DTS track can be played at all (it is not decoded by the TV, so otherwise the server converts the film).
 pub fn dts_possible() -> bool {
-    RECEIVER.load(Ordering::Acquire)
+    NATIVE_DTS.load(Ordering::Acquire) || RECEIVER.load(Ordering::Acquire)
 }
 
 /// The route for a track, before the run starts. `Dts` and `TrueHd` take the carrier (and, with the HBR lease, widen it),
@@ -677,6 +710,7 @@ pub fn dts_possible() -> bool {
 pub fn arm(kind: Kind) -> (Mode, Armed) {
     let receiver = RECEIVER.load(Ordering::Acquire);
     let mode = match kind {
+        Kind::Dts if NATIVE_DTS.load(Ordering::Acquire) => Mode::NativeDts,
         Kind::Dts if receiver && available() => Mode::Dts,
         Kind::Dts if receiver => Mode::DtsCore,
         Kind::TrueHd if receiver && available() && hbr_available() => Mode::TrueHd,
@@ -988,6 +1022,13 @@ mod tests {
         super::UNAVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);
         super::RECEIVER.store(false, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(super::arm(super::Kind::Dts).0, super::Mode::Off, "no receiver");
+        super::NATIVE_DTS.store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            let (m, _a) = super::arm(super::Kind::Dts);
+            assert_eq!(m, super::Mode::NativeDts);
+            assert!(!super::on(), "native DTS must not use the carrier");
+        }
+        super::NATIVE_DTS.store(false, std::sync::atomic::Ordering::Relaxed);
         super::RECEIVER.store(true, std::sync::atomic::Ordering::Relaxed);
         {
             let (m, _a) = super::arm(super::Kind::Dts);
