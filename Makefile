@@ -82,17 +82,20 @@ off: ; ssh $(TV) sh $(DEST)/takeover.sh off
 # A package for people without the toolchain: the prebuilt binary, the scripts and install.sh.
 VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 PKG     = tvlauncher-$(VERSION)-webos-arm
-release: arm $(FFMPEG_ARM) $(LIBASS_ARM) $(EARC_DIR)/earc_route-4.4.ko $(EARC_SRC)
+native-ipk: arm $(FFMPEG_ARM) $(LIBASS_ARM) $(EARC_DIR)/earc_route-4.4.ko $(EARC_SRC)
 	rm -rf dist/$(PKG) && mkdir -p dist/$(PKG)/lib dist/$(PKG)/hbr
 	cp $(ARM_BIN) takeover.sh takeover-legacy.sh debloat.sh boot.sh native-home.py native-home-guard.sh install.sh LICENSE README.md THIRD-PARTY-NOTICES.md dist/$(PKG)/
 	cp build/ffmpeg-arm/*.so.* $(LIBASS_ARM) dist/$(PKG)/lib/
-	tar -C build/libass-src -cJf dist/libass-sources.tar.xz .
 	cp $(HBR_FILES) dist/$(PKG)/hbr/
 	cp $(EARC_SRC) dist/$(PKG)/
+	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.23_arm.ipk --native --payload dist/$(PKG)
+
+# Extra distribution packages and corresponding library sources are for public releases.
+release: native-ipk
+	tar -C build/libass-src -cJf dist/libass-sources.tar.xz .
 	cp build/ffmpeg-*.tar.xz dist/
 	tar -C dist -czf dist/$(PKG).tar.gz $(PKG)
 	cd dist && shasum -a 256 $(PKG).tar.gz > $(PKG).tar.gz.sha256 && cat $(PKG).tar.gz.sha256
 	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher_0.1.1_all.ipk
-	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.23_arm.ipk --native --payload dist/$(PKG)
 
-.PHONY: arm sim shot deploy release qemu on off boot unboot ffmpeg-host libass-host
+.PHONY: arm sim shot deploy native-ipk release qemu on off boot unboot ffmpeg-host libass-host
