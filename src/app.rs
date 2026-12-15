@@ -1903,6 +1903,11 @@ impl App {
                 it.focus = o.focus;
                 if o.icons == it.icons {
                     (it.icon, it.icon_tried) = (o.icon.take(), o.icon_tried);
+                    it.app_face = o.app_face.take();
+                    it.icon_src = o.icon_src;
+                    if it.app_face.is_some() || it.icon_src.is_some() {
+                        it.color = o.color;
+                    }
                 }
                 if o.title == it.title {
                     (it.label, it.hero) = (o.label.take(), o.hero.take());
