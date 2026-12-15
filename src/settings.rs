@@ -40,6 +40,7 @@ pub enum Act {
     Hbr,
     /// The switch of a Continue watching row on Home: WATCH (Jellyfin) or PLEX.
     Watching(usize),
+    AppsLayout,
     /// Where the TV channels come from, and the guide.
     TvSource,
     TvGuide,
