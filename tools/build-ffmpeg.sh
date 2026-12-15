@@ -6,8 +6,8 @@
 # The libraries are LGPL-2.1: no --enable-gpl, no --enable-nonfree, and they stay separate shared libraries so that
 # anyone can replace them. The source is the unmodified release tarball below, the same one a release attaches next to
 # the package. The list of parts is short on purpose (it sets the size): the Matroska, MP4 and MPEG-TS readers, the
-# parsers they need, the subtitle decoders, the lossless audio decoders and the AC-3 encoder that turns what the TV
-# cannot play (TrueHD, FLAC, ...) into AC-3. Video is never decoded here: the TV does that. No network code: the
+# parsers they need, the subtitle decoders, the lossless audio decoders and the Dolby audio encoders that turn what the TV
+# cannot play (TrueHD, FLAC, ...) into Dolby audio. Video is never decoded here: the TV does that. No network code: the
 # program reads the file with the TV's curl. The component list is that of Native Jelly's ci/build-ffmpeg.sh (GPL-3.0),
 # whose layouts rust-modules/src/ff.rs and src/ff/mod.rs rely on.
 set -eu
@@ -61,7 +61,7 @@ esac
   --enable-parser=h264,hevc,aac,ac3,dvdsub,dvbsub,mlp,flac \
   --enable-decoder=pgssub,dvdsub,dvbsub,ass,srt,subrip,text,mov_text,webvtt \
   --enable-decoder=truehd,mlp,flac,alac,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_bluray,pcm_dvd \
-  --enable-encoder=ac3 \
+  --enable-encoder=ac3,eac3 \
   --enable-protocol=file > "$WORK/configure.log" 2>&1 || { tail -20 "$WORK/configure.log" >&2; exit 1; }
 make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" > "$WORK/build.log" 2>&1 || { tail -20 "$WORK/build.log" >&2; exit 1; }
 make install DESTDIR="$WORK/dest" > "$WORK/install.log" 2>&1
