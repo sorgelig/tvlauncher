@@ -33,8 +33,35 @@ pub struct Config {
     pub(crate) device: String,
 }
 
+/// Use the actual TV model in Jellyfin's device name, without changing its stored device ID.
+fn model_name(model: &str) -> String {
+    let name: String = model
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control() && !matches!(c, '"' | '\\' | ','))
+        .collect();
+    if name.trim().is_empty() || name == "Unavailable" {
+        "LG webOS TV".into()
+    } else {
+        name
+    }
+}
+
+fn device_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        if cfg!(target_arch = "arm") && std::env::var_os("LAUNCHER_ROOT").is_none() {
+            let [model, _] = (crate::data::Luna { root: String::new() }).tv_info();
+            model_name(&model)
+        } else {
+            "LG webOS TV".into()
+        }
+    })
+}
+
 fn auth(device: &str, token: Option<&str>) -> String {
-    let client = format!("Client=\"tvlauncher\", Device=\"LG C1\", DeviceId=\"{device}\", Version=\"0.1\"");
+    let name = device_name();
+    let client = format!("Client=\"tvlauncher\", Device=\"{name}\", DeviceId=\"{device}\", Version=\"0.1\"");
     match token {
         Some(t) => format!("MediaBrowser Token=\"{t}\", {client}"),
         None => format!("MediaBrowser {client}"),
@@ -767,6 +794,15 @@ mod tests {
             user: "n".into(),
             device: String::new(),
         }
+    }
+
+    #[test]
+    fn jellyfin_device_name_uses_model_and_sanitizes_header() {
+        assert_eq!(model_name(" OLED55C4PUA "), "OLED55C4PUA");
+        assert_eq!(model_name("OLED65G4"), "OLED65G4");
+        assert_eq!(model_name("Unavailable"), "LG webOS TV");
+        assert_eq!(model_name("LG\"\r\n,TV"), "LGTV");
+        assert!(auth("existing-id", Some("token")).contains("DeviceId=\"existing-id\""));
     }
 
     #[test]

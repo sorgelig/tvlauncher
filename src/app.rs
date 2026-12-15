@@ -794,11 +794,7 @@ impl App {
                 "Decide whether the launcher starts with the TV.",
             ),
             ("Ads and privacy", Icon::Lock, "Manage LG ads, tracking and telemetry."),
-            (
-                "Receiver setup",
-                Icon::Audio,
-                "Configure ARC audio compatibility.",
-            ),
+            ("Receiver setup", Icon::Audio, "Configure ARC audio compatibility."),
             (
                 "Diagnostics",
                 Icon::Info,
