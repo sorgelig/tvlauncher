@@ -99,6 +99,28 @@ fn main() -> ExitCode {
             player::child(&args[2])
         };
     }
+    let standalone = on_tv && lifecycle::standalone();
+    // Keep one native standalone launcher alive; playback children do not hold this lock.
+    let _standalone_lock = if standalone {
+        let file = match std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open("/tmp/tvlauncher-standalone.lock")
+        {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("standalone lock: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return ExitCode::FAILURE;
+        }
+        Some(file)
+    } else {
+        None
+    };
     if on_tv {
         if let Ok(f) = std::fs::File::create("/tmp/tvlauncher.log") {
             unsafe {
@@ -110,7 +132,9 @@ fn main() -> ExitCode {
             std::env::set_var("APPID", "com.webos.app.home");
         }
         std::env::set_var("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
-        lifecycle::install_crash_counter();
+        if !standalone {
+            lifecycle::install_crash_counter();
+        }
     }
     unsafe { SDL_LogSetOutputFunction(log_line, std::ptr::null_mut()) };
     log(&format!("tvlauncher start: {}", args.get(1).map_or("", String::as_str)));
@@ -124,7 +148,7 @@ fn main() -> ExitCode {
     }
     let started = start(&root, shot.is_some() || film_shot);
     let Some((win, ren)) = started else {
-        if on_tv {
+        if on_tv && !standalone {
             lifecycle::note_failed_start();
         }
         return ExitCode::FAILURE;
@@ -215,7 +239,13 @@ fn main() -> ExitCode {
             }
             any = unsafe { SDL_PollEvent(&mut e) } != 0;
         }
+        if lifecycle::standalone_stop_requested() {
+            return ExitCode::SUCCESS;
+        }
         if lifecycle::RELAUNCH.swap(false, Ordering::SeqCst) {
+            if standalone {
+                return ExitCode::SUCCESS;
+            }
             app.relaunch();
         }
         if !app_root_is_sim {
