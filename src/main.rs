@@ -100,7 +100,7 @@ fn main() -> ExitCode {
         };
     }
     let standalone = on_tv && lifecycle::standalone();
-    // Keep one native standalone launcher alive; playback children do not hold this lock.
+    // Keep one supervised launcher alive; playback children do not hold this lock.
     let _standalone_lock = if standalone {
         let file = match std::fs::OpenOptions::new()
             .create(true)
@@ -138,6 +138,9 @@ fn main() -> ExitCode {
     }
     unsafe { SDL_LogSetOutputFunction(log_line, std::ptr::null_mut()) };
     log(&format!("tvlauncher start: {}", args.get(1).map_or("", String::as_str)));
+    if standalone && lifecycle::native_home() {
+        log("native Home: supervised lifecycle, Home navigation enabled");
+    }
     // The app manager preloads Home hidden in the background (after a boot, say). A window now would cover the input the TV
     // started on; a real launch kills this process and starts a new one.
     if on_tv && args.get(1).is_some_and(|a| a.contains("\"reason\":\"preload\"")) {
@@ -243,7 +246,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if lifecycle::RELAUNCH.swap(false, Ordering::SeqCst) {
-            if standalone {
+            if standalone && lifecycle::exit_on_home() {
                 return ExitCode::SUCCESS;
             }
             app.relaunch();

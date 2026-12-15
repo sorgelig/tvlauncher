@@ -266,6 +266,10 @@ table! {
 /// Where the libraries are looked for: `FFMPEG_DIR`, then `lib/` beside the program and in the install folder (the
 /// package), then the desktop build `build/ffmpeg-host` (`tools/build-ffmpeg.sh host`, and `build/libass-host` for libass).
 fn dirs() -> Vec<PathBuf> {
+    // A packaged root process must not load libraries from the writable data partition.
+    if crate::data::runtime_dir() == crate::data::RUNTIME {
+        return vec![PathBuf::from(crate::data::RUNTIME).join("lib")];
+    }
     let mut v = vec![];
     if let Some(d) = std::env::var_os("FFMPEG_DIR") {
         v.push(PathBuf::from(d));

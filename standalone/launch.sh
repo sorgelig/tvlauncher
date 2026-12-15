@@ -5,10 +5,19 @@ set -eu
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin:$PATH
 D=/media/developer/tvlauncher
 [ "$(id -u)" = 0 ] || { echo 'Root-enabled Homebrew Channel required.' >&2; exit 1; }
+if [ -x /var/lib/webosbrew/tvlauncher-runtime/tvlauncher ]; then
+    if [ -f /var/lib/webosbrew/tvlauncher-native/enabled.json ]; then
+        exec python3 /var/lib/webosbrew/tvlauncher-runtime/native-home.py toggle-stock
+    fi
+    exec luna-send -n 1 luna://com.webos.applicationManager/launch '{"id":"org.sorgelig.tvlauncher.home"}'
+fi
 [ -x "$D/tvlauncher" ] && [ -f "$D/takeover.sh" ] || { echo 'Install tvlauncher first.' >&2; exit 1; }
 cd "$D"
 exec 9>/tmp/tvlauncher-icon-toggle.lock
 flock -w 15 9 || exit 1
+if [ -f /var/lib/webosbrew/tvlauncher-native/enabled.json ]; then
+    exec python3 "$D/native-home.py" toggle-stock
+fi
 if [ -f /tmp/tvlauncher-home ] || [ -f /tmp/tvlauncher-home25-owned ]; then
     sh "$D/takeover.sh" off
     exit

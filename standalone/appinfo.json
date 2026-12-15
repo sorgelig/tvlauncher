@@ -1,6 +1,6 @@
 {
   "id": "org.sorgelig.tvlauncher",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "vendor": "sorgelig",
   "type": "web",
   "main": "index.html",

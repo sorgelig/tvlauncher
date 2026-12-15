@@ -1,5 +1,7 @@
 # tvlauncher
 
+For the optional webOS 25 native Home mode, see [Native Home](docs/native-home.md).
+
 **A native Home screen and media player for rooted LG webOS TVs.**
 
 Press Home to pick up where you left off on Jellyfin or Plex, see what’s on live TV, or launch an app. tvlauncher puts them on one remote-friendly screen with an Android TV-style layout. Written in Rust, it draws through LG’s SDL2 and OpenGL ES stack without a browser or WebView.
