@@ -918,6 +918,7 @@ impl Player {
                             Opt::Size => l.sub_size = next(l.sub_size, SIZES.len()),
                             Opt::Raise => l.sub_pos = next(l.sub_pos, RAISES.len()),
                             Opt::Color => l.sub_color = next(l.sub_color, COLORS.len()),
+                            Opt::HdrDim => l.sub_hdr_dim = next(l.sub_hdr_dim, HDR_DIM.len()),
                             Opt::Bg => l.sub_bg = !l.sub_bg,
                             Opt::Skip => l.skip = next(l.skip, SKIPS.len()),
                             Opt::Delay if wrap => choice.delay_ms = 0,
@@ -1360,6 +1361,7 @@ impl Player {
                 thumb,
                 ass: ass.as_ref().map(|_| &ass_layer),
                 look: choice.look,
+                hdr: profile.is_some() || HDR_ACTIVE.load(Ordering::Relaxed),
                 loading: (!clock.running() && !paused).then_some(Loading {
                     stage: "Buffering",
                     full: fresh,

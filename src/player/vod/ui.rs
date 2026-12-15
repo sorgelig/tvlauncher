@@ -117,6 +117,16 @@ pub const COLORS: [(&str, u8); 5] = [
     ("Grey 55 %", 140),
     ("Grey 40 %", 102),
 ];
+/// Optional HDR/Dolby Vision ceiling, expressed as RGB code values (not nits).
+pub const HDR_DIM: [(&str, u8); 7] = [
+    ("Off", 255),
+    ("85 %", 217),
+    ("70 %", 179),
+    ("55 %", 140),
+    ("40 %", 102),
+    ("25 %", 64),
+    ("15 %", 38),
+];
 pub const SKIPS: [i64; 5] = [5, 10, 15, 30, 60];
 
 pub use crate::data::Look;
@@ -127,13 +137,17 @@ pub fn clamp_look(l: Look) -> Look {
         sub_size: l.sub_size.min(SIZES.len() - 1),
         sub_pos: l.sub_pos.min(RAISES.len() - 1),
         sub_color: l.sub_color.min(COLORS.len() - 1),
+        sub_hdr_dim: l.sub_hdr_dim.min(HDR_DIM.len() - 1),
         skip: l.skip.min(SKIPS.len() - 1),
         ..l
     }
 }
 
-fn sub_ink(l: &Look) -> Color {
-    let v = COLORS[l.sub_color.min(COLORS.len() - 1)].1;
+fn sub_ink(l: &Look, hdr: bool) -> Color {
+    let mut v = COLORS[l.sub_color.min(COLORS.len() - 1)].1;
+    if hdr {
+        v = v.min(HDR_DIM[l.sub_hdr_dim.min(HDR_DIM.len() - 1)].1);
+    }
     rgb(v, v, v)
 }
 
@@ -1247,6 +1261,7 @@ pub enum Opt {
     Size,
     Raise,
     Color,
+    HdrDim,
     Bg,
     Delay,
     Skip,
@@ -1457,6 +1472,12 @@ impl Menu {
                 false,
             ),
             (
+                "HDR subtitle brightness".into(),
+                Some(HDR_DIM[look.sub_hdr_dim].0.into()),
+                Pick::Opt(Opt::HdrDim),
+                false,
+            ),
+            (
                 "Subtitle background".into(),
                 Some(if look.sub_bg { "Box" } else { "Outline" }.into()),
                 Pick::Opt(Opt::Bg),
@@ -1624,6 +1645,7 @@ pub struct Over<'a> {
     pub thumb: Option<&'a Tex>,
     pub ass: Option<&'a AssLayer>,
     pub look: Look,
+    pub hdr: bool,
     pub loading: Option<Loading<'a>>,
     /// The next episode's card, with the seconds left and the seconds it counts down from.
     pub up: Option<(&'a mut UpCard, f32, f32)>,
@@ -1724,7 +1746,7 @@ fn draw_over(g: &Gfx, osd: &mut Osd, pos_s: i64, paused: bool, seeking: Option<S
         osd.draw_skip(g, kind, geom.as_ref());
     }
     let look = clamp_look(over.look);
-    let ink = sub_ink(&look);
+    let ink = sub_ink(&look, over.hdr);
     if let Some(a) = over.ass.filter(|_| seeking.is_none()) {
         let lift = subtitle_lift(bar, a.pics.iter().map(|(_, dst)| *dst));
         for (t, dst) in &a.pics {
@@ -2040,6 +2062,7 @@ pub fn shot(g: &Gfx, what: &str, surface: Option<&Surf>) {
         thumb: backdrop.or(demo_thumb.as_ref()).filter(|_| what == "seek"),
         ass: None,
         look,
+        hdr: false,
         loading: None,
         up: (what == "next").then_some((&mut card, 6.4, 10.0)),
     };
@@ -2049,6 +2072,32 @@ pub fn shot(g: &Gfx, what: &str, surface: Option<&Surf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_subtitle_limit_never_changes_sdr_or_brightens_darker_text() {
+        let mut look = Look {
+            sub_hdr_dim: 3,
+            ..Look::default()
+        };
+        assert_eq!(sub_ink(&look, false).r, 255);
+        assert_eq!(sub_ink(&look, true).r, 140);
+        look.sub_color = 4;
+        assert_eq!(sub_ink(&look, false).r, 102);
+        assert_eq!(sub_ink(&look, true).r, 102);
+        look.sub_color = 0;
+        look.sub_hdr_dim = 0;
+        assert_eq!(sub_ink(&look, true).r, 255);
+    }
+
+    #[test]
+    fn hdr_type_recognizes_video_range() {
+        for t in ["HDR10", "hdr10+", "HLG", "DolbyVision", "dolby vision", "DV", "pq"] {
+            assert!(is_hdr_type(t), "{t}");
+        }
+        for t in ["", "none", "SDR", "unknown"] {
+            assert!(!is_hdr_type(t), "{t}");
+        }
+    }
 
     #[test]
     fn opening_uses_cached_art_for_the_matching_title() -> std::io::Result<()> {
