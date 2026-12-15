@@ -35,6 +35,7 @@ const APP: &str = "tvlauncher";
 
 enum Msg {
     Streams(Option<Codec>, Option<Codec>),
+    Base(i64),
     Au(Au),
     End(String),
 }
@@ -64,13 +65,23 @@ impl Drop for Reader {
 /// Reads `url` on a thread: one MPEG-TS stream, or the segments of an HLS one in turn, through one demuxer.
 /// The bounded channel holds the stream back while the pipeline is full.
 fn read(url: &str, skip_s: f64) -> Reader {
-    let (tx, rx) = sync_channel(256);
+    read_mode(url, skip_s, false)
+}
+
+/// The experimental container pipeline needs the original TS packets, not elementary streams.
+fn read_mode(url: &str, skip_s: f64, container: bool) -> Reader {
+    let (tx, rx) = sync_channel(if container { 16 } else { 256 });
     let curl = Arc::new(Curl::default());
     let (url, shared) = (url.to_string(), curl.clone());
     std::thread::spawn(move || {
         let mut demux = Demux::default();
+        let mut transport_clock = crate::ts::TransportClock::default();
+        let mut announced = false;
         // Reads one address to its end: Ok(false) once nobody listens any more.
-        let mut pump = |url: &str| -> Result<bool, String> {
+        let mut pump = |url: &str, base: Option<i64>| -> Result<bool, String> {
+            if container && base.is_some_and(|b| tx.send(Msg::Base(b)).is_err()) {
+                return Ok(false);
+            }
             let mut child = curl_stream(url).map_err(|e| format!("curl: {e}"))?;
             shared.pid.store(child.id(), Ordering::SeqCst);
             if shared.stop.load(Ordering::SeqCst) {
@@ -80,6 +91,7 @@ fn read(url: &str, skip_s: f64) -> Reader {
             }
             let mut stdout = child.stdout.take().ok_or("curl: no stdout")?;
             let (mut buf, mut out) = (vec![0; 64 * 1024], Vec::new());
+            let mut carry = Vec::new();
             loop {
                 let n = stdout.read(&mut buf).map_err(|e| e.to_string())?;
                 if n == 0 {
@@ -90,11 +102,62 @@ fn read(url: &str, skip_s: f64) -> Reader {
                     let _ = child.wait();
                     let err = err.trim().trim_start_matches("curl: ");
                     let stopped = shared.stop.load(Ordering::SeqCst);
-                    return if err.is_empty() || stopped {
+                    return if container && !carry.is_empty() && !stopped {
+                        Err("The MPEG-TS segment ended with an incomplete packet.".into())
+                    } else if err.is_empty() || stopped {
                         Ok(!stopped)
                     } else {
                         Err(err.to_string())
                     };
+                }
+                if container {
+                    carry.extend_from_slice(&buf[..n]);
+                    if !announced {
+                        demux.push(&buf[..n], &mut out);
+                        for o in out.drain(..) {
+                            if let Out::Streams { video, audio } = o {
+                                if tx.send(Msg::Streams(video, audio)).is_err() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    return Ok(false);
+                                }
+                                announced = true;
+                            }
+                        }
+                        if !announced {
+                            if carry.len() > 1024 * 1024 {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Err("The MPEG-TS stream has no program map.".into());
+                            }
+                            continue;
+                        }
+                    }
+                    let count = carry.len() / 188 * 188;
+                    if count == 0 {
+                        continue;
+                    }
+                    if !carry[..count].as_chunks::<188>().0.iter().all(|p| p[0] == 0x47) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("The server did not send aligned MPEG-TS packets.".into());
+                    }
+                    let pts_ns = transport_clock.stamp(&carry[..count]);
+                    let data = carry.drain(..count).collect();
+                    if tx
+                        .send(Msg::Au(Au {
+                            video: true,
+                            key: false,
+                            pts_ns,
+                            data,
+                        }))
+                        .is_err()
+                    {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(false);
+                    }
+                    continue;
                 }
                 demux.push(&buf[..n], &mut out);
                 for o in out.drain(..) {
@@ -111,9 +174,9 @@ fn read(url: &str, skip_s: f64) -> Reader {
             }
         };
         let r = if hls::is_hls(&url) {
-            read_hls(&url, skip_s, &shared.stop, &mut pump)
+            read_hls(&url, skip_s, &shared.stop, container, &mut pump)
         } else {
-            pump(&url).and_then(|more| if more { Err(ENDED.into()) } else { Ok(()) })
+            pump(&url, None).and_then(|more| if more { Err(ENDED.into()) } else { Ok(()) })
         };
         if let Err(e) = r {
             let _ = tx.send(Msg::End(e));
@@ -130,7 +193,8 @@ fn read_hls(
     url: &str,
     skip_s: f64,
     stop: &AtomicBool,
-    pump: &mut impl FnMut(&str) -> Result<bool, String>,
+    strict: bool,
+    pump: &mut impl FnMut(&str, Option<i64>) -> Result<bool, String>,
 ) -> Result<(), String> {
     let mut url = url.to_string();
     let (mut next, mut masters, mut failed) = (None::<u64>, 0, 0);
@@ -175,10 +239,12 @@ fn read_hls(
                     })
                     .max(seq);
                 for (n, seg) in (seq..).zip(&segs).skip((from - seq) as usize) {
-                    match pump(seg) {
+                    let base = (next.is_none() && end)
+                        .then(|| (durs.iter().take((n - seq) as usize).sum::<f64>() * 1e9) as i64);
+                    match pump(seg, base) {
                         Ok(true) => failed = 0,
                         Ok(false) => return Ok(()),
-                        Err(e) if failed < 3 => {
+                        Err(e) if !strict && failed < 3 => {
                             failed += 1;
                             log(&format!("play: segment {n} skipped: {e}"));
                         }
@@ -207,6 +273,7 @@ pub fn probe(url: &str) -> ExitCode {
     while let Some(left) = end.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(left) {
             Ok(Msg::Streams(v, a)) => println!("streams: video {v:?}, audio {a:?}"),
+            Ok(Msg::Base(_)) => {}
             Ok(Msg::Au(au)) => {
                 n[au.video as usize] += 1;
                 keys += u32::from(au.key && au.video);
@@ -373,12 +440,16 @@ impl Smp {
     }
 
     fn feed(&self, au: &Au) -> Fed {
+        self.feed_data(&au.data, au.pts_ns, if au.video { 1 } else { 2 })
+    }
+
+    fn feed_data(&self, data: &[u8], pts_ns: i64, channel: u8) -> Fed {
         let j = cstr(&format!(
             r#"{{"bufferAddr":"{:p}","bufferSize":{},"pts":{},"esData":{}}}"#,
-            au.data.as_ptr(),
-            au.data.len(),
-            au.pts_ns,
-            if au.video { 1 } else { 2 }
+            data.as_ptr(),
+            data.len(),
+            pts_ns,
+            channel
         ));
         // A libstdc++ std::string: data pointer, length, then a 16-byte inline buffer that short replies use.
         let mut ret = [0usize; 8];
@@ -433,19 +504,28 @@ fn payload_dv(
 }
 
 fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, size: Option<(i32, i32)>) -> String {
-    let (w, h) = if matches!(video, Codec::H265 | Codec::Av1 | Codec::Vp9) {
+    let (w, h) = if video == Codec::Mpeg2 {
+        (1920, 1088)
+    } else if matches!(video, Codec::H265 | Codec::Av1 | Codec::Vp9) {
         (3840, 2160)
     } else {
         (1920, 1080)
     };
     // H.264 can be UHD too. Never advertise less than the demuxer's picture size.
     let (w, h) = size.map_or((w, h), |(vw, vh)| (w.max(vw), h.max(vh)));
+    let fps = if video == Codec::Mpeg2 { 30 } else { 60 };
+    let es_size = match (video, size) {
+        (Codec::Mpeg2, Some((vw, vh))) if vw > 0 && vh > 0 => {
+            format!(r#","videoWidth":{vw},"videoHeight":{vh}"#)
+        }
+        _ => String::new(),
+    };
     let mut codec = format!(r#""video":"{}""#, video.payload_name());
     if let Some(a) = audio {
         codec.push_str(&format!(r#","audio":"{}""#, a.payload_name()));
     }
     format!(
-        r#"{{"args":[{{"mediaTransportType":"BUFFERSTREAM","option":{{"appId":"{app}","windowId":"{window}","externalStreamingInfo":{{"contents":{{"codec":{{{codec}}},"esInfo":{{"pauseAtDecodeTime":false,"ptsToDecode":0,"seperatedPTS":true}},"format":"RAW","provider":"tvlauncher"{pcm}}},"streamQualityInfo":true,"audioSync":true,"restartStreaming":false,"bufferingCtrInfo":{{"bufferMaxLevel":0,"bufferMinLevel":0,"preBufferByte":0,"qBufferLevelAudio":0,"qBufferLevelVideo":0,"srcBufferLevelAudio":{{"minimum":1,"maximum":1048576}},"srcBufferLevelVideo":{{"minimum":1,"maximum":8388608}}}}}},"needAudio":{},"queryPosition":false,"lowDelayMode":false,"transmission":{{"contentsType":"LIVE"}},"adaptiveStreaming":{{"audioOnly":false,"maxWidth":{w},"maxHeight":{h},"maxFrameRate":60}}}}}}]}}"#,
+        r#"{{"args":[{{"mediaTransportType":"BUFFERSTREAM","option":{{"appId":"{app}","windowId":"{window}","externalStreamingInfo":{{"contents":{{"codec":{{{codec}}},"esInfo":{{"pauseAtDecodeTime":false,"ptsToDecode":0,"seperatedPTS":true{es_size}}},"format":"RAW","provider":"tvlauncher"{pcm}}},"streamQualityInfo":true,"audioSync":true,"restartStreaming":false,"bufferingCtrInfo":{{"bufferMaxLevel":0,"bufferMinLevel":0,"preBufferByte":0,"qBufferLevelAudio":0,"qBufferLevelVideo":0,"srcBufferLevelAudio":{{"minimum":1,"maximum":1048576}},"srcBufferLevelVideo":{{"minimum":1,"maximum":8388608}}}}}},"needAudio":{},"queryPosition":false,"lowDelayMode":false,"transmission":{{"contentsType":"LIVE"}},"adaptiveStreaming":{{"audioOnly":false,"maxWidth":{w},"maxHeight":{h},"maxFrameRate":{fps}}}}}}}]}}"#,
         audio.is_some(),
         pcm = if audio == Some(Codec::Pcm) {
             r#","pcmInfo":{"format":"S16LE","channelMode":"stereo","layout":"interleaved","sampleRate":48,"bitsPerSample":16}"#
@@ -453,6 +533,13 @@ fn payload_base(app: &str, window: &str, video: Codec, audio: Option<Codec>, siz
             ""
         },
     )
+}
+
+/// TS includes its own timestamps and is fed on channel zero, not the two RAW ES lanes.
+fn payload_ts(app: &str, window: &str, audio: Option<Codec>) -> String {
+    payload(app, window, Codec::Mpeg2, audio)
+        .replace(r#""format":"RAW""#, r#""format":"TS""#)
+        .replace(r#""seperatedPTS":true"#, r#""seperatedPTS":false"#)
 }
 
 enum Key {
@@ -651,7 +738,7 @@ impl Player {
                     return self.fail(g, banner, "This channel has no H.264 or H.265 picture.")
                 }
                 Ok(Msg::End(e)) => return self.fail(g, banner, &e),
-                Ok(Msg::Au(_)) | Err(_) => {}
+                Ok(Msg::Au(_) | Msg::Base(_)) | Err(_) => {}
             }
             if t.elapsed() > Duration::from_secs(15) {
                 return self.fail(
@@ -747,7 +834,7 @@ impl Player {
                     Some(a) => a,
                     None => match reader.rx.try_recv() {
                         Ok(Msg::Au(a)) => a,
-                        Ok(Msg::Streams(..)) => continue,
+                        Ok(Msg::Streams(..) | Msg::Base(_)) => continue,
                         Ok(Msg::End(e)) => {
                             smp.retire();
                             return self.fail(g, banner, &e);
@@ -938,6 +1025,33 @@ mod tests {
         let p = payload_dv("a", "w", Codec::H264, None, None, Some((1280, 720)));
         let v: serde_json::Value = serde_json::from_str(&p).unwrap();
         assert_eq!(v["args"][0]["option"]["adaptiveStreaming"]["maxWidth"], 1920);
+    }
+
+    #[test]
+    fn mpeg2_load_uses_starfish_mpeg_name_and_limits() {
+        let p = payload_dv("a", "w", Codec::Mpeg2, Some(Codec::Ac3), None, Some((720, 480)));
+        let v: serde_json::Value = serde_json::from_str(&p).unwrap();
+        let o = &v["args"][0]["option"];
+        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["video"], "MPEG2");
+        assert_eq!(o["externalStreamingInfo"]["contents"]["codec"]["audio"], "AC3");
+        assert_eq!(o["adaptiveStreaming"]["maxFrameRate"], 30);
+        assert_eq!(o["adaptiveStreaming"]["maxHeight"], 1088);
+        assert_eq!(o["externalStreamingInfo"]["contents"]["esInfo"]["videoWidth"], 720);
+        assert_eq!(o["externalStreamingInfo"]["contents"]["esInfo"]["videoHeight"], 480);
+        let p = payload("a", "w", Codec::Mpeg2, Some(Codec::Ac3));
+        let v: serde_json::Value = serde_json::from_str(&p).unwrap();
+        let o = &v["args"][0]["option"];
+        assert_eq!(o["adaptiveStreaming"]["maxFrameRate"], 30);
+        assert!(o["externalStreamingInfo"]["contents"]["esInfo"]["videoWidth"].is_null());
+    }
+
+    #[test]
+    fn ts_probe_declares_a_container() {
+        let v: serde_json::Value = serde_json::from_str(&payload_ts("a", "w", Some(Codec::Ac3))).unwrap();
+        let c = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
+        assert_eq!(c["format"], "TS");
+        assert_eq!(c["codec"]["video"], "MPEG2");
+        assert_eq!(c["esInfo"]["seperatedPTS"], false);
     }
 
     #[test]

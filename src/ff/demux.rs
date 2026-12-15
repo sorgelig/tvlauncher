@@ -107,7 +107,7 @@ impl Info {
     /// The track asked for is taken if the TV can play it, else the first it can.
     pub fn plan(&self, want: Option<i64>) -> Result<i32, String> {
         let Some(v) = &self.video else {
-            return Err("the file has no H.264 or H.265 picture".into());
+            return Err("the file has no recognized video track".into());
         };
         if let Some(r) = &v.refused {
             return Err(r.clone());
@@ -491,6 +491,9 @@ fn video_refusal_on(name: &str, profile: c_int, bits: c_int, has: fn(&str) -> bo
         "h264" => Some(format!("the TV does not decode H.264 profile {profile}")),
         "hevc" if matches!(profile, 1 | 2 | -99 | -1) => None,
         "hevc" => Some(format!("the TV does not decode H.265 profile {profile}")),
+        // MPEG-2 Main/Simple are long-standing LG file playback formats.
+        "mpeg2video" if matches!(profile, 4 | 5 | -99 | -1) && bits <= 8 => None,
+        "mpeg2video" => Some(format!("the TV does not decode MPEG-2 profile {profile} ({bits} bit)")),
         other => Some(format!("the TV does not decode {other} in a film file")),
     }
 }
@@ -549,6 +552,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
             AVMEDIA_TYPE_VIDEO if info.video.is_none() && (*cp).width > 0 => {
                 let codec = match name.as_str() {
                     "hevc" => Codec::H265,
+                    "mpeg2video" => Codec::Mpeg2,
                     "av1" => Codec::Av1,
                     "vp9" => Codec::Vp9,
                     _ => Codec::H264,
@@ -1187,6 +1191,17 @@ unsafe fn pts_ns(f: &Fns, pkt: *const AVPacket, st: *mut AVStream) -> Option<i64
 }
 
 /// Reads the file from `at_ns` and queues what it finds, until the queue is closed, the file ends or it fails.
+/// MPEG-2 pictures are already elementary stream data, not length-prefixed
+/// NAL units. A Matroska CodecPrivate can carry the sequence header separately.
+fn mpeg2_picture(data: &[u8], key: bool, extra: &[u8], out: &mut Vec<u8>) {
+    const SEQ: [u8; 4] = [0, 0, 1, 0xb3];
+    out.clear();
+    if key && extra.starts_with(&SEQ) && !data.windows(4).any(|w| w == SEQ) {
+        out.extend_from_slice(extra);
+    }
+    out.extend_from_slice(data);
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn run(
     f: &Fns,
@@ -1217,7 +1232,11 @@ unsafe fn run(
     } else {
         std::slice::from_raw_parts((*vcp).extradata, (*vcp).extradata_size as usize)
     };
-    let (param, nls) = parse_extradata(ed, hevc);
+    let (param, nls) = if matches!(video.codec, Codec::H264 | Codec::H265) {
+        parse_extradata(ed, hevc)
+    } else {
+        (vec![], 0)
+    };
     let av1_cfg = if video.codec == Codec::Av1 {
         super::av1::config(ed)
     } else {
@@ -1235,8 +1254,14 @@ unsafe fn run(
         .find(|a| a.stream == audio)
         .map(|a| a.how)
         .ok_or("no such audio track")?;
-    let adts = (a_how == How::Direct(Codec::Aac)).then(|| adts_params(acp)).flatten();
-    if a_how == How::Direct(Codec::Aac) && adts.is_none() {
+    let local_ts = video.codec == Codec::Mpeg2;
+    if local_ts && !matches!(a_how, How::Direct(Codec::Aac | Codec::Ac3 | Codec::Eac3)) {
+        return Err("Local MPEG-TS currently requires AAC, AC3 or EAC3 audio.".into());
+    }
+    let adts = (!local_ts && a_how == How::Direct(Codec::Aac))
+        .then(|| adts_params(acp))
+        .flatten();
+    if !local_ts && a_how == How::Direct(Codec::Aac) && adts.is_none() {
         return Err("The AAC audio has a sample rate that ADTS cannot name.".into());
     }
     let mut conv = match a_how {
@@ -1272,7 +1297,18 @@ unsafe fn run(
         }
     }
 
+    let mut mux = if local_ts {
+        log(&format!(
+            "ff: local MPEG-TS remux, video stream {vstream}, audio stream {audio} ({a_how:?})"
+        ));
+        Some(tsmux::Mux::open(f, streams[vstream], streams[audio as usize])?)
+    } else {
+        None
+    };
     let pkt = (f.av_packet_alloc)();
+    if pkt.is_null() {
+        return Err("FFmpeg packet allocation failed".into());
+    }
     let a_codec = match (lossless, a_how) {
         (Mode::Dts | Mode::TrueHd, _) => Some(Codec::Eac3),
         (Mode::DtsCore, _) => Some(Codec::Pcm),
@@ -1319,7 +1355,7 @@ unsafe fn run(
     let mut au_buf: Vec<u8> = Vec::new();
     let mut converted: Vec<(i64, Vec<u8>)> = vec![];
     let (mut videos, mut audios, mut subs_n) = (0u32, 0u32, 0u32);
-    let result = loop {
+    let result = 'read: loop {
         if q.is_closed() {
             break Ok(());
         }
@@ -1329,6 +1365,20 @@ unsafe fn run(
                 break Ok(());
             }
             break if r == AVERROR_EOF {
+                if let Some(m) = mux.as_mut() {
+                    if let Err(e) = m.finish() {
+                        break 'read Err(e);
+                    }
+                    match m.take(true) {
+                        Ok(Some(a)) => {
+                            if !q.push(Feed::Au(a)) {
+                                break 'read Ok(());
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => break 'read Err(e),
+                    }
+                }
                 q.push(Feed::End(ENDED.into()));
                 Ok(())
             } else {
@@ -1344,12 +1394,36 @@ unsafe fn run(
         };
         let pts = pts_ns(f, pkt, st);
         let mut alive = true;
-        if si == vstream {
+        if si == vstream && local_ts {
+            if let Some(pts) = pts {
+                let key = (*pkt).flags & AV_PKT_FLAG_KEY != 0;
+                if base.is_none() && key {
+                    base = Some(pts);
+                    alive = q.push(Feed::Base(pts));
+                }
+                if let Some(b) = base.filter(|b| alive && pts >= *b && !data.is_empty()) {
+                    let prefix =
+                        if key && ed.starts_with(&[0, 0, 1, 0xb3]) && !data.windows(4).any(|w| w == [0, 0, 1, 0xb3]) {
+                            ed
+                        } else {
+                            &[]
+                        };
+                    if let Err(e) = mux.as_mut().unwrap().packet(pkt, stream_time_base(st), 0, b, prefix) {
+                        break Err(e);
+                    }
+                    videos += 1;
+                }
+            }
+        } else if si == vstream {
             if let Some(pts) = pts {
                 let container_key = (*pkt).flags & AV_PKT_FLAG_KEY != 0;
                 let key = match video.codec {
                     Codec::Av1 => {
                         super::av1::temporal_unit(data, container_key, &av1_cfg, &mut au_buf);
+                        container_key
+                    }
+                    Codec::Mpeg2 => {
+                        mpeg2_picture(data, container_key, ed, &mut au_buf);
                         container_key
                     }
                     Codec::Vp9 => {
@@ -1375,7 +1449,14 @@ unsafe fn run(
                 }
             }
         } else if let Some(b) = base {
-            if si as i32 == audio {
+            if si as i32 == audio && local_ts {
+                if pts.is_some_and(|p| p >= b - 40_000_000) && !data.is_empty() {
+                    if let Err(e) = mux.as_mut().unwrap().packet(pkt, stream_time_base(st), 1, b, &[]) {
+                        break Err(e);
+                    }
+                    audios += 1;
+                }
+            } else if si as i32 == audio {
                 if let Some(pts) = pts.filter(|p| *p >= b - 40_000_000) {
                     let silent = |t: i64| Au {
                         video: false,
@@ -1507,6 +1588,17 @@ unsafe fn run(
         (f.av_packet_unref)(pkt);
         if !alive {
             break Ok(());
+        }
+        if let Some(m) = mux.as_mut() {
+            match m.take(false) {
+                Ok(Some(a)) => {
+                    if !q.push(Feed::Au(a)) {
+                        break Ok(());
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => break Err(e),
+            }
         }
     };
     if let Some(s) = dolby::summary() {
@@ -1737,11 +1829,32 @@ mod tests {
         assert!(video_refusal_on("vp9", 2, 10, all).is_some());
         assert_eq!(video_refusal_on("av1", 0, 10, all), None);
         assert!(video_refusal_on("av1", 1, 8, all).is_some());
+        assert_eq!(video_refusal_on("mpeg2video", 4, 8, none), None);
+        assert_eq!(video_refusal_on("mpeg2video", 5, 8, none), None);
+        assert_eq!(video_refusal_on("mpeg2video", -99, 0, none), None);
+        assert!(video_refusal_on("mpeg2video", 0, 8, all).is_some());
+        assert!(video_refusal_on("mpeg2video", 4, 10, all).is_some());
         assert!(video_refusal_on("vc1", 0, 8, all).is_some());
         assert_eq!(vp9_frame_profile(0x82), Some(0));
         assert_eq!(vp9_frame_profile(0xA2), Some(1));
         assert_eq!(vp9_frame_profile(0x92), Some(2));
         assert_eq!(vp9_frame_profile(0x12), None, "no frame marker");
+    }
+
+    #[test]
+    fn mpeg2_pictures_keep_start_codes_and_restore_missing_sequence_header() {
+        let seq = [0, 0, 1, 0xb3, 0x2d, 0x02, 0x40];
+        let picture = [0, 0, 1, 0, 0x00, 0x08, 0x11];
+        let full = [seq.as_slice(), picture.as_slice()].concat();
+        let mut out = vec![];
+        mpeg2_picture(&picture, true, &seq, &mut out);
+        assert_eq!(out, full);
+        mpeg2_picture(&full, true, &seq, &mut out);
+        assert_eq!(out, full);
+        mpeg2_picture(&picture, false, &seq, &mut out);
+        assert_eq!(out, picture);
+        mpeg2_picture(&picture, true, &[1, 2, 3], &mut out);
+        assert_eq!(out, picture);
     }
 
     #[test]
