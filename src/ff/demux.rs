@@ -54,6 +54,7 @@ pub enum How {
 pub struct ATrack {
     pub stream: i32,
     pub name: String,
+    pub format: String,
     pub how: How,
     pub kind: Kind,
     pub lang: String,
@@ -589,6 +590,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
                 info.audio.push(ATrack {
                     stream: i as i32,
                     name: track_name(f, s, &name, Some(ch), n_a),
+                    format: crate::film::audio_format(&name, i64::from(ch)),
                     how,
                     kind,
                     lang: stream_tag(f, s, c"language").unwrap_or_default(),
