@@ -1,6 +1,7 @@
 //! The launcher's state: rows of cards, focus, the options menu, and one frame of drawing.
 mod accounts;
 mod discover;
+mod recent;
 mod search;
 use crate::avatars;
 use crate::data::{self, apply_debloat, boot_on, set_boot, Item, Kind, Luna, Prefs, Row, DEBLOAT};
@@ -188,6 +189,7 @@ enum Mode {
     Browse,
     Search,
     Menu(Menu),
+    Recent(Box<recent::Panel>),
     Picker(Box<accounts::Picker>),
     /// Moving an app within its row; holds the order from before, for Back.
     Moving(Vec<String>),
@@ -741,6 +743,7 @@ impl App {
             || self.discovery.as_ref().is_some_and(discover::Discovery::busy)
             || self.discovery_link.is_some()
             || matches!(&self.mode, Mode::Login(l) if l.busy())
+            || matches!(&self.mode, Mode::Recent(p) if p.busy())
     }
 
     fn jf_app(&self) -> String {
@@ -1983,6 +1986,9 @@ impl App {
             self.animating = false;
             return;
         }
+        if let Mode::Recent(panel) = &mut self.mode {
+            panel.poll(&self.g);
+        }
         self.discover_poll();
         if self.tab.is_empty()
             && self.detail.is_none()
@@ -2284,6 +2290,13 @@ impl App {
         }
         if let Some(s) = self.search.as_mut().filter(|_| matches!(self.mode, Mode::Search)) {
             anim |= s.animate(dt);
+        }
+        if let Mode::Recent(panel) = &mut self.mode {
+            anim |= panel.animate(dt);
+            if panel.finish() {
+                self.mode = Mode::Browse;
+                anim = true;
+            }
         }
         self.animating = anim || self.ok_down.is_some();
         if self.hint_options.is_none() {
@@ -2724,9 +2737,10 @@ impl App {
     /// The menu, settings, prompt or sign-in over a tab other than Home.
     fn draw_dialog(&mut self) {
         let g = &self.g;
-        match &self.mode {
+        match &mut self.mode {
             Mode::Picker(p) => p.draw(g),
             Mode::Menu(m) => draw_menu(g, m),
+            Mode::Recent(panel) => panel.draw(g),
             Mode::Search => {
                 if let Some(s) = &mut self.search {
                     s.draw(g);
@@ -3766,7 +3780,7 @@ impl App {
                         }
                     }
                 }
-                if back && self.top() {
+                if back && self.top() && !self.tab.is_empty() {
                     (self.tabs_f, self.cog, self.profile_f, self.search_f) = (false, false, false, false);
                     return true;
                 }
@@ -3774,6 +3788,11 @@ impl App {
                     let landing = self.landing_tab();
                     if self.tab != landing {
                         self.tab = landing;
+                        return true;
+                    }
+                    if self.manager() && !repeat && self.tab.is_empty() {
+                        let apps = self.all_apps().map(|i| (i.id.clone(), i.icons.clone())).collect();
+                        self.mode = Mode::Recent(Box::new(recent::Panel::new(self.luna.clone(), self.wake, apps)));
                         return true;
                     }
                     return self.luna.root.is_empty() && !crate::lifecycle::exit_on_home();
@@ -3799,6 +3818,13 @@ impl App {
                     }
                 } else {
                     self.nav(dx, dy);
+                }
+            }
+            Mode::Recent(panel) => {
+                if back && !repeat {
+                    panel.dismiss();
+                } else if !back {
+                    panel.key(dx, dy, ok, repeat);
                 }
             }
             Mode::Search => self.search_key(sym, dx, dy, ok, back),

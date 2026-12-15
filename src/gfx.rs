@@ -231,6 +231,26 @@ impl Gfx {
         }
     }
 
+    /// Prepare a card's image and label on the renderer thread before it is shown.
+    pub fn prepare_card(&self, it: &mut Item) {
+        if !it.icon_tried {
+            it.icon_tried = true;
+            it.icon = self.load_icon(it);
+        }
+        if it.label.is_none() {
+            let ep = it
+                .sub
+                .as_deref()
+                .and_then(episode_tag)
+                .filter(|_| it.kind == Kind::Watch);
+            let label = match ep {
+                Some(ep) => format!("{} · {ep}", crate::jellyfin::clip(&it.title, 26)),
+                None => it.title.clone(),
+            };
+            it.label = self.text(self.f_label, &label, 0);
+        }
+    }
+
     /// `dim` darkens the card by laying the background colour over it: a card made translucent instead would
     /// show its own layers through each other.
     pub fn card(&self, it: &mut Item, (cw, ch): (f32, f32), x: f32, y: f32, a: f32, dim: f32) {
@@ -260,10 +280,7 @@ impl Gfx {
             f,
         );
         self.rounded(x0, y0, w, h, 14.0, it.color, a);
-        if !it.icon_tried {
-            it.icon_tried = true;
-            it.icon = self.load_icon(it);
-        }
+        self.prepare_card(it);
         if let Some(icon) = &it.icon {
             let (iw, ih) = it
                 .icon_src
@@ -299,18 +316,6 @@ impl Gfx {
             let (bx, by, bw) = (x0 + 14.0, y0 + h - 16.0, w - 28.0);
             self.rounded(bx, by, bw, 6.0, 3.0, BLACK, 0.55 * a);
             self.rounded(bx, by, (bw * it.progress).max(6.0), 6.0, 3.0, WHITE, a);
-        }
-        if it.label.is_none() {
-            let ep = it
-                .sub
-                .as_deref()
-                .and_then(episode_tag)
-                .filter(|_| it.kind == Kind::Watch);
-            let label = match ep {
-                Some(ep) => format!("{} · {ep}", crate::jellyfin::clip(&it.title, 26)),
-                None => it.title.clone(),
-            };
-            it.label = self.text(self.f_label, &label, 0);
         }
         let (lw, lh) = it.label.as_ref().map_or((0.0, 0.0), |t| (t.w as f32, t.h as f32));
         let label = it.label.as_ref();

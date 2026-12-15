@@ -88,7 +88,7 @@ native-ipk: arm $(FFMPEG_ARM) $(LIBASS_ARM) $(EARC_DIR)/earc_route-4.4.ko $(EARC
 	cp build/ffmpeg-arm/*.so.* $(LIBASS_ARM) dist/$(PKG)/lib/
 	cp $(HBR_FILES) dist/$(PKG)/hbr/
 	cp $(EARC_SRC) dist/$(PKG)/
-	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.25_arm.ipk --native --payload dist/$(PKG)
+	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.31_arm.ipk --native --payload dist/$(PKG)
 
 # Extra distribution packages and corresponding library sources are for public releases.
 release: native-ipk

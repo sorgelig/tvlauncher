@@ -151,6 +151,7 @@ extern "C" {
     pub fn SDL_GetRendererInfo(r: *mut Opaque, info: *mut RendererInfo) -> c_int;
     pub fn SDL_GetRendererOutputSize(r: *mut Opaque, w: *mut c_int, h: *mut c_int) -> c_int;
     pub fn SDL_RenderSetLogicalSize(r: *mut Opaque, w: c_int, h: c_int) -> c_int;
+    pub fn SDL_RenderSetClipRect(r: *mut Opaque, rect: *const Rect) -> c_int;
     pub fn SDL_SetRenderDrawBlendMode(r: *mut Opaque, mode: c_int) -> c_int;
     pub fn SDL_SetRenderDrawColor(r: *mut Opaque, r_: u8, g: u8, b: u8, a: u8) -> c_int;
     pub fn SDL_RenderClear(r: *mut Opaque) -> c_int;
