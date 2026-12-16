@@ -946,19 +946,27 @@ impl App {
                 "The language of the subtitles that start. Without one it is the audio language.",
                 text(&language(&self.prefs.sub_lang, "Same as audio")),
             ),
+        ];
+        let receiver = vec![
+            entry(
+                Act::ForceEac3Arc,
+                "Force E-AC3 on ARC",
+                "For DD+ capable ARC receivers that do not advertise it. Reapply before playback. Off stops applying; reboot to clear.",
+                Value::Switch(crate::player::arc::enabled(&self.luna.root)),
+            ),
             entry(
                 Act::Lossless,
-                "Lossless audio to a receiver",
-                "Use the optional lossless receiver route when supported. Native DTS is selected automatically.",
-                Value::Switch(self.prefs.lossless),
+                "Advanced audio passthrough",
+                "Allow the optional legacy DTS and HBR routes. Native DTS works independently.",
+                Value::Switch(crate::player::arc::advanced_passthrough(&self.luna.root)),
+            ),
+            entry(
+                Act::PreferEac3DtsHd,
+                "Prefer E-AC3 transcoding",
+                "Convert DTS-HD MA/X to E-AC3 instead of using its DTS core when full HBR passthrough is unavailable.",
+                Value::Switch(crate::player::arc::prefer_eac3(&self.luna.root)),
             ),
         ];
-        let receiver = vec![entry(
-            Act::ForceEac3Arc,
-            "Force E-AC3 on ARC",
-            "For DD+ capable ARC receivers that do not advertise it. Reapply before playback. Off stops applying; reboot to clear.",
-            Value::Switch(crate::player::arc::enabled(&self.luna.root)),
-        )];
         let host = |url: &str| {
             let rest = url.split_once("://").map_or(url, |(_, r)| r);
             rest.split(['/', '?']).next().unwrap_or(rest).to_string()
@@ -3099,8 +3107,15 @@ impl App {
             return self.show_menu("Subtitles", list, sel);
         }
         if act == Act::Lossless {
-            self.prefs.lossless = !self.prefs.lossless;
-            self.prefs.save();
+            if let Err(e) = crate::player::arc::toggle_advanced(&self.luna.root) {
+                log(&format!("Receiver: could not save preference: {e}"));
+            }
+            return self.show_settings();
+        }
+        if act == Act::PreferEac3DtsHd {
+            if let Err(e) = crate::player::arc::toggle_prefer_eac3(&self.luna.root) {
+                log(&format!("Receiver: could not save preference: {e}"));
+            }
             return self.show_settings();
         }
         if act == Act::ForceEac3Arc {

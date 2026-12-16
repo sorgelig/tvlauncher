@@ -34,8 +34,10 @@ pub enum Act {
     Quality,
     /// What follows an episode: a countdown during the credits, one after them, or nothing.
     NextEp,
-    /// Whether DTS and TrueHD go to a receiver unconverted.
+    /// Enable the optional legacy/HBR carrier route on this TV.
     Lossless,
+    /// Prefer local E-AC3 over the DTS-HD core when HBR is unavailable.
+    PreferEac3DtsHd,
     /// Reapply the opt-in E-AC3 ARC capability override before playback.
     ForceEac3Arc,
     /// The switch of a Continue watching row on Home: WATCH (Jellyfin) or PLEX.

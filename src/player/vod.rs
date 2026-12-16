@@ -1,6 +1,6 @@
 //! Films and episodes from Jellyfin and Plex, in the `--film` process. The file is read in place (`ff`) and cut into
 //! the units LG's pipeline takes, with the subtitles, the audio tracks and the seeking the file allows; what the TV
-//! cannot play as it is (10-bit H.264, DTS audio, a server that refuses byte ranges) is converted by the server and
+//! cannot play as it is (10-bit H.264, unsupported audio, a server that refuses byte ranges) is converted by the server and
 //! read as HLS, as a channel is. Pause, the resume point and the progress reports are the same for both.
 mod sub_choice;
 mod thumbs;
@@ -32,6 +32,8 @@ enum Vod {
     Exit(i64, bool),
     /// Start again at this place: a seek, or another track.
     Seek(i64),
+    /// The viewer switched audio tracks; a locally playable track can restore Direct Play.
+    Audio(i64),
     /// Carry on at this place with the server converting the film (the file cannot be played as it is).
     Server(i64, &'static str, String),
     /// The viewer took the next episode during the credits.
@@ -76,6 +78,7 @@ struct Start<'a> {
 
 /// How long the card counts down before the next episode starts.
 const UP_SECS: i64 = 10;
+const UNSUPPORTED_AUDIO: &str = "The selected audio track is not supported";
 const MPEG_TS: &str = "MPEG-2 container remux";
 const MPEG4_CONVERT: &str = "MPEG-4 requires server conversion";
 
@@ -170,6 +173,7 @@ impl Player {
                 }
             }
         };
+        let mut local = None;
         let mut choice = Choice {
             look: clamp_look(crate::data::Prefs::load(&media_root()).look),
             ..Choice::default()
@@ -197,6 +201,23 @@ impl Player {
             fresh = false;
             match out {
                 Vod::Seek(t) => at = t,
+                Vod::Audio(t) => {
+                    if local.as_ref().is_some_and(|d: &Demux| {
+                        d.info
+                            .audio
+                            .iter()
+                            .any(|a| Some(i64::from(a.stream)) == choice.audio && a.playable())
+                    }) {
+                        // The server path was selected for an incompatible audio track only.
+                        // Resume the original file instead of continuing a server transcode.
+                        src = Source::File(local.take().unwrap());
+                        log("film: selected audio can Direct Play; returning to the original file");
+                        events[0].clear();
+                        events[1].clear();
+                        fresh = true;
+                    }
+                    at = t;
+                }
                 Vod::Server(t, _, why) if mode == 2 => {
                     break match self.vod_fail(g, &mut osd, &forced(&why), t) {
                         Vod::Exit(p, _) => (p, After::Stopped),
@@ -204,6 +225,7 @@ impl Player {
                     };
                 }
                 Vod::Server(t, reason, why) => {
+                    let audio_fallback = reason == UNSUPPORTED_AUDIO;
                     let reason = if matches!(&src, Source::File(d) if d.info.video.as_ref().is_some_and(|v| v.codec == Codec::Mpeg2))
                         && matches!(&it.backend, Backend::Jellyfin(_))
                     {
@@ -216,7 +238,10 @@ impl Player {
                         reason
                     };
                     log(&format!("film: the server converts it from here: {why}"));
-                    src = Source::Server(reason);
+                    let previous = std::mem::replace(&mut src, Source::Server(reason));
+                    if let (true, Source::File(d)) = (audio_fallback, previous) {
+                        local = Some(d);
+                    }
                     events[0].clear();
                     if reason == MPEG_TS {
                         events[1].clear();
@@ -509,15 +534,13 @@ impl Player {
         // Before the pipeline loads: the receiver link is set up as it connects.
         let (lossless_mode, _armed) = match src {
             Source::File(d) if !local_ts => {
-                let kind = d
-                    .info
-                    .audio
-                    .iter()
-                    .find(|a| Some(i64::from(a.stream)) == choice.audio)
-                    .map_or(lossless::Kind::Other, |a| a.kind);
-                lossless::arm(kind)
+                let track = d.info.audio.iter().find(|a| Some(i64::from(a.stream)) == choice.audio);
+                let kind = track.map_or(lossless::Kind::Other, |a| a.kind);
+                let prefer_local = super::arc::prefer_eac3(&root())
+                    && track.is_some_and(|a| a.how == crate::ff::demux::How::Convert);
+                lossless::arm(kind, prefer_local)
             }
-            _ => lossless::arm(lossless::Kind::Other),
+            _ => lossless::arm(lossless::Kind::Other, false),
         };
         let run = match src {
             Source::File(d) => {
@@ -1015,13 +1038,9 @@ impl Player {
                                     Source::Server(_) => true,
                                 };
                                 return if can {
-                                    Vod::Seek(pos)
+                                    Vod::Audio(pos)
                                 } else {
-                                    Vod::Server(
-                                        pos,
-                                        "The selected audio track is not supported",
-                                        "the TV cannot decode that audio track".into(),
-                                    )
+                                    Vod::Server(pos, UNSUPPORTED_AUDIO, "the TV cannot decode that audio track".into())
                                 };
                             }
                             _ => {}
@@ -1426,7 +1445,7 @@ pub fn child_in(root: &str, spec: &str) -> ExitCode {
     let g = Gfx::new(root, ren, |name, size| crate::font(root, name, size));
     set_font_root(root);
     let prefs = crate::data::Prefs::load(&profile_root);
-    lossless::configure(prefs.lossless);
+    lossless::configure(super::arc::advanced_passthrough(root));
     film::DIRECT.store(
         match prefs.direct.as_str() {
             "off" => 1,
