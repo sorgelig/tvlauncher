@@ -1366,7 +1366,7 @@ impl Menu {
                     } else {
                         g.f_sub
                     },
-                    &crate::jellyfin::clip(&name, 46),
+                    &crate::jellyfin::clip(&name, if btn == Btn::Audio { 69 } else { 46 }),
                     0,
                 ),
                 value: value.and_then(|v| g.text(g.f_sub, &crate::jellyfin::clip(&v, 60), 0)),
@@ -1542,6 +1542,7 @@ impl Menu {
         let w = match self.btn {
             Btn::Info => 1040.0,
             Btn::Options => 760.0,
+            Btn::Audio => 990.0,
             _ => 660.0,
         };
         let h = head + shown as f32 * ROW + foot;
