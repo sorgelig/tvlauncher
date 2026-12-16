@@ -82,7 +82,7 @@ pub fn on() -> bool {
 /// HBR is possible when the HBR support Native Jelly installs on rooted TVs has put a valid
 /// `earc_route` lease node in this app's sandbox.
 pub fn hbr_available() -> bool {
-    lease_node_matches().is_ok()
+    HDMI_RECEIVER.load(Ordering::Acquire) && lease_node_matches().is_ok()
 }
 
 /// Pictures to wait for before deciding LG's DD+ route is not in pass-through (about 3 s at 24 fps;
@@ -621,6 +621,7 @@ pub enum Kind {
 
 static SETTING: AtomicBool = AtomicBool::new(false);
 static RECEIVER: AtomicBool = AtomicBool::new(false);
+static HDMI_RECEIVER: AtomicBool = AtomicBool::new(false);
 static NATIVE_DTS: AtomicBool = AtomicBool::new(false);
 
 /// Sets the owner's switch, and reads the TV's sound output now: the audio only goes unconverted to ARC or optical.
@@ -628,7 +629,9 @@ static NATIVE_DTS: AtomicBool = AtomicBool::new(false);
 /// until the TV has said so.
 pub fn configure(setting: bool) {
     SETTING.store(setting, Ordering::Release);
-    RECEIVER.store(setting && sound_output_is_receiver(), Ordering::Release);
+    let receiver = if setting { sound_output_receiver() } else { None };
+    RECEIVER.store(receiver.is_some(), Ordering::Release);
+    HDMI_RECEIVER.store(receiver == Some(Receiver::Hdmi), Ordering::Release);
     let dir = std::path::Path::new("/media/developer/tvlauncher");
     let native = !dir.join("LEGACY_DTS").exists() && (dir.join("NATIVE_DTS").exists() || tv_has_native_dts());
     NATIVE_DTS.store(native, Ordering::Release);
@@ -661,9 +664,15 @@ fn native_dts_requires_audio_capability() {
     assert!(!advertises_dts(&serde_json::json!({"videoCodecs":[{"name":"DTS"}]})));
 }
 
-fn sound_output_is_receiver() -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Receiver {
+    Hdmi,
+    Optical,
+}
+
+fn sound_output_receiver() -> Option<Receiver> {
     if std::env::var_os("FILM_RECEIVER").is_some() {
-        return true; // a desktop run (tools/film-sim.sh)
+        return Some(Receiver::Hdmi); // a desktop run (tools/film-sim.sh)
     }
     let out = std::process::Command::new("/usr/bin/luna-send")
         .args([
@@ -682,7 +691,7 @@ fn sound_output_is_receiver() -> bool {
     let found = receiver_in(&reply);
     crate::sdl::log(&format!(
         "lossless: sound output {}",
-        if found {
+        if found.is_some() {
             "is a receiver"
         } else {
             "is not an ARC or optical receiver"
@@ -693,11 +702,16 @@ fn sound_output_is_receiver() -> bool {
 
 /// `{"returnValue":true,"soundOutput":"external_arc",...}`: HDMI ARC / eARC or optical, the links that carry an IEC 61937
 /// bitstream to an external decoder.
-fn receiver_in(reply: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(reply) else {
-        return false;
-    };
-    v["returnValue"] == true && matches!(v["soundOutput"].as_str(), Some("external_arc" | "external_optical"))
+fn receiver_in(reply: &str) -> Option<Receiver> {
+    let v: serde_json::Value = serde_json::from_str(reply).ok()?;
+    if v["returnValue"] != true {
+        return None;
+    }
+    match v["soundOutput"].as_str() {
+        Some("external_arc") => Some(Receiver::Hdmi),
+        Some("external_optical") => Some(Receiver::Optical),
+        _ => None,
+    }
 }
 
 /// Whether a DTS track can be played at all (it is not decoded by the TV, so otherwise the server converts the film).
@@ -709,14 +723,15 @@ pub fn dts_possible() -> bool {
 /// which switches the swapping on: call it before the pipeline loads, and drop the guard when the run ends.
 pub fn arm(kind: Kind) -> (Mode, Armed) {
     let receiver = RECEIVER.load(Ordering::Acquire);
-    let mode = match kind {
-        Kind::Dts if NATIVE_DTS.load(Ordering::Acquire) => Mode::NativeDts,
-        Kind::Dts if receiver && available() => Mode::Dts,
-        Kind::Dts if receiver => Mode::DtsCore,
-        Kind::TrueHd if receiver && available() && hbr_available() => Mode::TrueHd,
-        _ => Mode::Off,
-    };
+    let native = NATIVE_DTS.load(Ordering::Acquire);
+    let carrier = receiver && available();
+    let mut mode = preferred_route(kind, native, receiver, carrier, carrier && hbr_available());
     let wide = matches!(mode, Mode::Dts | Mode::TrueHd) && set_on(true);
+    if mode == Mode::Dts && native && !wide {
+        // Full DTS-HD was preferred, but the HBR lease failed. Preserve native core playback.
+        set_on(false);
+        mode = Mode::NativeDts;
+    }
     if mode == Mode::TrueHd && !wide {
         // The lease failed: MAT does not fit the 192 kHz stereo link.
         set_on(false);
@@ -729,6 +744,18 @@ pub fn arm(kind: Kind) -> (Mode, Armed) {
         ));
     }
     (mode, Armed)
+}
+
+/// Prefer the full DTS stream only when the HDMI receiver's HBR route is available.
+fn preferred_route(kind: Kind, native: bool, receiver: bool, carrier: bool, hbr: bool) -> Mode {
+    match kind {
+        Kind::Dts if carrier && hbr => Mode::Dts,
+        Kind::Dts if native => Mode::NativeDts,
+        Kind::Dts if carrier => Mode::Dts,
+        Kind::Dts if receiver => Mode::DtsCore,
+        Kind::TrueHd if carrier && hbr => Mode::TrueHd,
+        _ => Mode::Off,
+    }
 }
 
 /// Releases the lease and stops swapping when the run ends.
@@ -999,12 +1026,14 @@ mod tests {
 
     #[test]
     fn only_arc_and_optical_are_a_receiver() {
-        assert!(super::receiver_in(
-            r#"{"returnValue":true,"soundOutput":"external_arc","lastSoundOutput":"tv_speaker"}"#
-        ));
-        assert!(super::receiver_in(
-            r#"{"returnValue":true,"soundOutput":"external_optical"}"#
-        ));
+        assert_eq!(
+            super::receiver_in(r#"{"returnValue":true,"soundOutput":"external_arc","lastSoundOutput":"tv_speaker"}"#),
+            Some(super::Receiver::Hdmi)
+        );
+        assert_eq!(
+            super::receiver_in(r#"{"returnValue":true,"soundOutput":"external_optical"}"#),
+            Some(super::Receiver::Optical)
+        );
         for no in [
             r#"{"returnValue":true,"soundOutput":"tv_speaker"}"#,
             r#"{"returnValue":true,"soundOutput":"bt_soundbar"}"#,
@@ -1012,8 +1041,20 @@ mod tests {
             r#"{"soundOutput":"external_arc"}"#,
             "not json",
         ] {
-            assert!(!super::receiver_in(no), "{no}");
+            assert_eq!(super::receiver_in(no), None, "{no}");
         }
+    }
+
+    #[test]
+    fn hbr_has_priority_over_native_dts_only_with_a_receiver_and_carrier() {
+        use super::{preferred_route, Kind, Mode};
+        assert_eq!(preferred_route(Kind::Dts, true, true, true, true), Mode::Dts);
+        assert_eq!(preferred_route(Kind::Dts, true, true, true, false), Mode::NativeDts);
+        assert_eq!(preferred_route(Kind::Dts, true, true, false, false), Mode::NativeDts);
+        assert_eq!(preferred_route(Kind::Dts, true, false, false, false), Mode::NativeDts);
+        assert_eq!(preferred_route(Kind::Dts, false, true, true, false), Mode::Dts);
+        assert_eq!(preferred_route(Kind::TrueHd, true, true, true, true), Mode::TrueHd);
+        assert_eq!(preferred_route(Kind::TrueHd, true, true, true, false), Mode::Off);
     }
 
     #[test]
