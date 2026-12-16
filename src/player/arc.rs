@@ -1,21 +1,52 @@
-//! Opt-in workaround for legacy ARC receivers that can decode DD+ but omit its CEC SAD.
+//! TV-wide receiver preferences and the opt-in DD+ capability workaround for legacy ARC receivers.
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-fn flag(root: &str) -> PathBuf {
-    PathBuf::from(format!("{root}{}/FORCE_EAC3_ARC", crate::data::DIR))
+fn flag(root: &str, name: &str) -> PathBuf {
+    PathBuf::from(format!("{root}{}/{name}", crate::data::DIR))
+}
+
+const ADVANCED: &str = "ADVANCED_AUDIO_PASSTHROUGH";
+const PREFER_EAC3: &str = "PREFER_EAC3_DTS_HD";
+
+/// Receiver policy belongs to the TV, not the active profile. Retain the old device/owner
+/// preference until the new switch is explicitly set (including Off).
+pub fn advanced_passthrough(root: &str) -> bool {
+    match std::fs::read(flag(root, ADVANCED)).as_deref() {
+        Ok(b"on") => true,
+        Ok(b"off") => false,
+        _ => crate::data::Prefs::load(root).lossless,
+    }
+}
+
+pub fn toggle_advanced(root: &str) -> std::io::Result<()> {
+    let value: &[u8] = if advanced_passthrough(root) { b"off" } else { b"on" };
+    std::fs::write(flag(root, ADVANCED), value)
+}
+
+pub fn prefer_eac3(root: &str) -> bool {
+    flag(root, PREFER_EAC3).is_file()
+}
+
+pub fn toggle_prefer_eac3(root: &str) -> std::io::Result<()> {
+    toggle_flag(root, PREFER_EAC3)
 }
 
 pub fn enabled(root: &str) -> bool {
-    flag(root).is_file()
+    flag(root, "FORCE_EAC3_ARC").is_file()
 }
 
 pub fn toggle(root: &str) -> std::io::Result<()> {
-    if enabled(root) {
-        std::fs::remove_file(flag(root))
+    toggle_flag(root, "FORCE_EAC3_ARC")
+}
+
+fn toggle_flag(root: &str, name: &str) -> std::io::Result<()> {
+    let path = flag(root, name);
+    if path.is_file() {
+        std::fs::remove_file(path)
     } else {
-        std::fs::write(flag(root), b"")
+        std::fs::write(path, b"")
     }
 }
 

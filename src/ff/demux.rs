@@ -60,10 +60,15 @@ pub struct ATrack {
     pub lang: String,
 }
 
+/// FFmpeg DTS-HD HRA/MA and DTS:X profiles (AV_PROFILE_DTS_HD_*).
+fn dts_hd_profile(profile: c_int) -> bool {
+    matches!(profile, 50 | 60..=62)
+}
+
 impl ATrack {
     /// Whether the TV can play it: as it is, converted, or (DTS) unconverted to a receiver.
     pub fn playable(&self) -> bool {
-        self.how != How::No || (self.kind == Kind::Dts && lossless::dts_possible())
+        self.how != How::No || (matches!(self.kind, Kind::Dts | Kind::DtsHd) && lossless::dts_possible())
     }
 }
 
@@ -581,7 +586,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
                     "ac3" => How::Direct(Codec::Ac3),
                     "eac3" => How::Direct(Codec::Eac3),
                     "truehd" | "mlp" | "flac" | "alac" | "vorbis" | "pcm_s16le" | "pcm_s16be" | "pcm_s24le"
-                    | "pcm_s24be" | "pcm_s32le" | "pcm_bluray" | "pcm_dvd" => {
+                    | "pcm_s24be" | "pcm_s32le" | "pcm_bluray" | "pcm_dvd" | "dts" => {
                         if convert::can_convert(cp) {
                             How::Convert
                         } else {
@@ -591,6 +596,7 @@ unsafe fn read_info(f: &Fns, fmt: *mut AVFormatContext) -> Info {
                     _ => How::No,
                 };
                 let kind = match name.as_str() {
+                    "dts" if dts_hd_profile((*cp).profile) => Kind::DtsHd,
                     "dts" => Kind::Dts,
                     "truehd" => Kind::TrueHd,
                     _ => Kind::Other,
@@ -1361,7 +1367,7 @@ unsafe fn run(
         return Err("The AAC audio has a sample rate that ADTS cannot name.".into());
     }
     let mut conv = match a_how {
-        How::Convert if lossless != Mode::TrueHd => Some(Converter::open(acp)?),
+        How::Convert if lossless == Mode::Off => Some(Converter::open(acp)?),
         _ => None,
     };
     lossless::clear();
@@ -1939,6 +1945,16 @@ mod tests {
         assert_eq!(out, [0, 0, 0, 1, 19 << 1, 1, 0xAA]);
         annexb(&pkt, 4, false, true, Dv7::Off, &[], &mut out);
         assert_eq!(out.len(), 4 + plus.len() + 4 + 3, "an H.264 stream is left alone");
+    }
+
+    #[test]
+    fn dts_hd_profile_excludes_native_dts_and_unknown_profiles() {
+        for profile in [50, 60, 61, 62] {
+            assert!(dts_hd_profile(profile));
+        }
+        for profile in [-99, 20, 30, 40, 70] {
+            assert!(!dts_hd_profile(profile));
+        }
     }
 
     #[test]

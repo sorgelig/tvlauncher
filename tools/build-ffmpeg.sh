@@ -60,9 +60,9 @@ esac
   --enable-demuxer=matroska,mov,mpegts,h264,hevc,avi \
   --enable-muxer=mpegts,mp4 \
   --enable-bsf=mpeg4_unpack_bframes \
-  --enable-parser=h264,hevc,mpegvideo,mpeg4video,mpegaudio,aac,ac3,dvdsub,dvbsub,mlp,flac \
+  --enable-parser=h264,hevc,mpegvideo,mpeg4video,mpegaudio,aac,ac3,dvdsub,dvbsub,mlp,flac,dca \
   --enable-decoder=pgssub,dvdsub,dvbsub,ass,srt,subrip,text,mov_text,webvtt \
-  --enable-decoder=truehd,mlp,flac,alac,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_bluray,pcm_dvd \
+  --enable-decoder=dca,truehd,mlp,flac,alac,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_bluray,pcm_dvd \
   --enable-encoder=ac3,eac3 \
   --enable-protocol=file > "$WORK/configure.log" 2>&1 || { tail -20 "$WORK/configure.log" >&2; exit 1; }
 make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" > "$WORK/build.log" 2>&1 || { tail -20 "$WORK/build.log" >&2; exit 1; }

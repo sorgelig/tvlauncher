@@ -1,4 +1,4 @@
-//! Audio the television cannot decode — TrueHD, FLAC, ALAC, Vorbis, LPCM — decoded here with the
+//! Audio the television cannot decode — DTS, TrueHD, FLAC, ALAC, Vorbis, LPCM — decoded here with the
 //! bundled libavcodec and re-encoded to E-AC-3 in this experimental ARC build. A track in one of
 //! those formats (`devcaps::CONVERTED_AUDIO_CODECS`) then direct-plays: the server sends the file's
 //! own bytes and converts nothing. The idea is SchulzCode/WebOS-Jellyfin-Native's (0BSD).
@@ -329,7 +329,9 @@ pub fn eac3_bitrate(channels: usize) -> i64 {
 /// Whether `Converter::open` will take this track: a rate and a channel layout the E-AC-3 encoder can carry.
 pub unsafe fn can_convert(cp: *const AVCodecParameters) -> bool {
     let layout = &(*cp).ch_layout;
-    AC3_RATES.contains(&(*cp).sample_rate) && plan_mix(layout.order, layout.nb_channels, layout.u_mask).is_some()
+    !(ff().avcodec_find_decoder)((*cp).codec_id).is_null()
+        && AC3_RATES.contains(&(*cp).sample_rate)
+        && plan_mix(layout.order, layout.nb_channels, layout.u_mask).is_some()
 }
 
 /// Output information for the current local conversion run.

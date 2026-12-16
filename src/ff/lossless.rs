@@ -616,6 +616,7 @@ pub enum Mode {
 pub enum Kind {
     Other,
     Dts,
+    DtsHd,
     TrueHd,
 }
 
@@ -721,13 +722,24 @@ pub fn dts_possible() -> bool {
 
 /// The route for a track, before the run starts. `Dts` and `TrueHd` take the carrier (and, with the HBR lease, widen it),
 /// which switches the swapping on: call it before the pipeline loads, and drop the guard when the run ends.
-pub fn arm(kind: Kind) -> (Mode, Armed) {
+pub fn arm(kind: Kind, prefer_local: bool) -> (Mode, Armed) {
     let receiver = RECEIVER.load(Ordering::Acquire);
     let native = NATIVE_DTS.load(Ordering::Acquire);
     let carrier = receiver && available();
-    let mut mode = preferred_route(kind, native, receiver, carrier, carrier && hbr_available());
+    let mut mode = preferred_route(
+        kind,
+        native,
+        receiver,
+        carrier,
+        carrier && hbr_available(),
+        prefer_local,
+    );
     let wide = matches!(mode, Mode::Dts | Mode::TrueHd) && set_on(true);
-    if mode == Mode::Dts && native && !wide {
+    if mode == Mode::Dts && !wide && prefer_local && kind == Kind::DtsHd {
+        // An HBR lease failed: the owner prefers decoding the full HD stream over its core.
+        set_on(false);
+        mode = Mode::Off;
+    } else if mode == Mode::Dts && native && !wide {
         // Full DTS-HD was preferred, but the HBR lease failed. Preserve native core playback.
         set_on(false);
         mode = Mode::NativeDts;
@@ -747,12 +759,13 @@ pub fn arm(kind: Kind) -> (Mode, Armed) {
 }
 
 /// Prefer the full DTS stream only when the HDMI receiver's HBR route is available.
-fn preferred_route(kind: Kind, native: bool, receiver: bool, carrier: bool, hbr: bool) -> Mode {
+fn preferred_route(kind: Kind, native: bool, receiver: bool, carrier: bool, hbr: bool, prefer_local: bool) -> Mode {
     match kind {
-        Kind::Dts if carrier && hbr => Mode::Dts,
-        Kind::Dts if native => Mode::NativeDts,
-        Kind::Dts if carrier => Mode::Dts,
-        Kind::Dts if receiver => Mode::DtsCore,
+        Kind::Dts | Kind::DtsHd if carrier && hbr => Mode::Dts,
+        Kind::DtsHd if prefer_local => Mode::Off,
+        Kind::Dts | Kind::DtsHd if native => Mode::NativeDts,
+        Kind::Dts | Kind::DtsHd if carrier => Mode::Dts,
+        Kind::Dts | Kind::DtsHd if receiver => Mode::DtsCore,
         Kind::TrueHd if carrier && hbr => Mode::TrueHd,
         _ => Mode::Off,
     }
@@ -1037,13 +1050,42 @@ mod tests {
     #[test]
     fn hbr_has_priority_over_native_dts_only_with_a_receiver_and_carrier() {
         use super::{preferred_route, Kind, Mode};
-        assert_eq!(preferred_route(Kind::Dts, true, true, true, true), Mode::Dts);
-        assert_eq!(preferred_route(Kind::Dts, true, true, true, false), Mode::NativeDts);
-        assert_eq!(preferred_route(Kind::Dts, true, true, false, false), Mode::NativeDts);
-        assert_eq!(preferred_route(Kind::Dts, true, false, false, false), Mode::NativeDts);
-        assert_eq!(preferred_route(Kind::Dts, false, true, true, false), Mode::Dts);
-        assert_eq!(preferred_route(Kind::TrueHd, true, true, true, true), Mode::TrueHd);
-        assert_eq!(preferred_route(Kind::TrueHd, true, true, true, false), Mode::Off);
+        assert_eq!(preferred_route(Kind::Dts, true, true, true, true, false), Mode::Dts);
+        assert_eq!(
+            preferred_route(Kind::Dts, true, true, true, false, false),
+            Mode::NativeDts
+        );
+        assert_eq!(
+            preferred_route(Kind::Dts, true, true, false, false, false),
+            Mode::NativeDts
+        );
+        assert_eq!(
+            preferred_route(Kind::Dts, true, false, false, false, false),
+            Mode::NativeDts
+        );
+        assert_eq!(preferred_route(Kind::Dts, false, true, true, false, false), Mode::Dts);
+        assert_eq!(
+            preferred_route(Kind::TrueHd, true, true, true, true, false),
+            Mode::TrueHd
+        );
+        assert_eq!(preferred_route(Kind::TrueHd, true, true, true, false, false), Mode::Off);
+    }
+
+    #[test]
+    fn local_dts_hd_preference_only_overrides_non_hbr_hd_routes() {
+        use super::{preferred_route, Kind, Mode};
+        assert_eq!(preferred_route(Kind::DtsHd, true, true, true, true, true), Mode::Dts);
+        assert_eq!(preferred_route(Kind::DtsHd, true, true, true, false, true), Mode::Off);
+        assert_eq!(preferred_route(Kind::DtsHd, false, true, false, false, true), Mode::Off);
+        assert_eq!(
+            preferred_route(Kind::DtsHd, true, false, false, false, false),
+            Mode::NativeDts
+        );
+        assert_eq!(
+            preferred_route(Kind::Dts, true, true, false, false, true),
+            Mode::NativeDts
+        );
+        assert_eq!(preferred_route(Kind::Dts, false, false, false, false, false), Mode::Off);
     }
 
     #[test]
@@ -1051,30 +1093,30 @@ mod tests {
         let _g = globals();
         super::UNAVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);
         super::RECEIVER.store(false, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(super::arm(super::Kind::Dts).0, super::Mode::Off, "no receiver");
+        assert_eq!(super::arm(super::Kind::Dts, false).0, super::Mode::Off, "no receiver");
         super::NATIVE_DTS.store(true, std::sync::atomic::Ordering::Relaxed);
         {
-            let (m, _a) = super::arm(super::Kind::Dts);
+            let (m, _a) = super::arm(super::Kind::Dts, false);
             assert_eq!(m, super::Mode::NativeDts);
             assert!(!super::on(), "native DTS must not use the carrier");
         }
         super::NATIVE_DTS.store(false, std::sync::atomic::Ordering::Relaxed);
         super::RECEIVER.store(true, std::sync::atomic::Ordering::Relaxed);
         {
-            let (m, _a) = super::arm(super::Kind::Dts);
+            let (m, _a) = super::arm(super::Kind::Dts, false);
             assert_eq!(m, super::Mode::Dts);
             assert!(super::on());
         }
         assert!(!super::on(), "the guard stops the swapping");
         assert_eq!(
-            super::arm(super::Kind::TrueHd).0,
+            super::arm(super::Kind::TrueHd, false).0,
             super::Mode::Off,
             "no HBR lease node on a desktop"
         );
-        assert_eq!(super::arm(super::Kind::Other).0, super::Mode::Off);
+        assert_eq!(super::arm(super::Kind::Other, false).0, super::Mode::Off);
         super::UNAVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
-            super::arm(super::Kind::Dts).0,
+            super::arm(super::Kind::Dts, false).0,
             super::Mode::DtsCore,
             "the carrier proved not to work"
         );

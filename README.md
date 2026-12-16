@@ -99,11 +99,11 @@ The built-in player uses LG’s hardware decoder when the TV supports the stream
 
 ### DTS, TrueHD and eARC
 
-On TVs advertising native DTS, the player sends the DTS core directly. TrueHD and other supported decoded audio are locally converted to E-AC-3 when the lossless route is unavailable. Full native DTS-HD MA/X and TrueHD from internal applications over eARC remain unverified on this branch.
+On TVs advertising native DTS, the player sends the DTS core directly. DTS, TrueHD and other supported decoded audio are locally converted to E-AC-3 when passthrough is unavailable. Full native DTS-HD MA/X and TrueHD from internal applications over eARC remain unverified on this branch.
 
 Set LG's **Digital Sound Output** to **Pass Through**. For ARC receivers that decode DD+ but omit it from their CEC capabilities (verified on Yamaha RX-V771), enable **Settings → This TV → Receiver setup → Force E-AC3 on ARC**. The override is reapplied before built-in playback, only on ARC. Turning it off stops reapplying it; reboot to clear the current override.
 
-The legacy optional carrier path remains available via **Profiles → [profile] → Playback → Lossless audio to a receiver**. HBR requires an independently installed compatible `earc_route` driver; no driver or installer is bundled. [Native Jelly PR #46](https://github.com/sostk/native-jelly/pull/46) documents the original implementation.
+Under **Settings → This TV → Receiver setup**, **Advanced audio passthrough** enables the optional legacy/HBR carrier. **Prefer E-AC3 transcoding** (off by default) decodes DTS-HD MA/X locally rather than sending the core if full HBR is unavailable; regular DTS remains native when possible. Both settings apply to all profiles. The local converter accepts supported channel layouts at 32, 44.1 or 48 kHz and folds 7.1 into 5.1. HBR requires an independently installed compatible `earc_route` driver; no driver or installer is bundled. [Native Jelly PR #46](https://github.com/sostk/native-jelly/pull/46) documents the original implementation.
 
 ## Build and contribute
 
