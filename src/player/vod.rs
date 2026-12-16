@@ -612,6 +612,7 @@ impl Player {
             Ok(w) => w,
             Err(e) => return self.vod_fail(g, osd, &e, start),
         };
+        super::arc::prepare();
         let smp = &self.smp.fresh();
         let profile = dv
             .as_ref()
