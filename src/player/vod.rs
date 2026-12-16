@@ -536,8 +536,8 @@ impl Player {
             Source::File(d) if !local_ts => {
                 let track = d.info.audio.iter().find(|a| Some(i64::from(a.stream)) == choice.audio);
                 let kind = track.map_or(lossless::Kind::Other, |a| a.kind);
-                let prefer_local = super::arc::prefer_eac3(&root())
-                    && track.is_some_and(|a| a.how == crate::ff::demux::How::Convert);
+                let prefer_local =
+                    super::arc::prefer_eac3(&root()) && track.is_some_and(|a| a.how == crate::ff::demux::How::Convert);
                 lossless::arm(kind, prefer_local)
             }
             _ => lossless::arm(lossless::Kind::Other, false),

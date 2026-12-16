@@ -726,7 +726,14 @@ pub fn arm(kind: Kind, prefer_local: bool) -> (Mode, Armed) {
     let receiver = RECEIVER.load(Ordering::Acquire);
     let native = NATIVE_DTS.load(Ordering::Acquire);
     let carrier = receiver && available();
-    let mut mode = preferred_route(kind, native, receiver, carrier, carrier && hbr_available(), prefer_local);
+    let mut mode = preferred_route(
+        kind,
+        native,
+        receiver,
+        carrier,
+        carrier && hbr_available(),
+        prefer_local,
+    );
     let wide = matches!(mode, Mode::Dts | Mode::TrueHd) && set_on(true);
     if mode == Mode::Dts && !wide && prefer_local && kind == Kind::DtsHd {
         // An HBR lease failed: the owner prefers decoding the full HD stream over its core.
@@ -1044,11 +1051,23 @@ mod tests {
     fn hbr_has_priority_over_native_dts_only_with_a_receiver_and_carrier() {
         use super::{preferred_route, Kind, Mode};
         assert_eq!(preferred_route(Kind::Dts, true, true, true, true, false), Mode::Dts);
-        assert_eq!(preferred_route(Kind::Dts, true, true, true, false, false), Mode::NativeDts);
-        assert_eq!(preferred_route(Kind::Dts, true, true, false, false, false), Mode::NativeDts);
-        assert_eq!(preferred_route(Kind::Dts, true, false, false, false, false), Mode::NativeDts);
+        assert_eq!(
+            preferred_route(Kind::Dts, true, true, true, false, false),
+            Mode::NativeDts
+        );
+        assert_eq!(
+            preferred_route(Kind::Dts, true, true, false, false, false),
+            Mode::NativeDts
+        );
+        assert_eq!(
+            preferred_route(Kind::Dts, true, false, false, false, false),
+            Mode::NativeDts
+        );
         assert_eq!(preferred_route(Kind::Dts, false, true, true, false, false), Mode::Dts);
-        assert_eq!(preferred_route(Kind::TrueHd, true, true, true, true, false), Mode::TrueHd);
+        assert_eq!(
+            preferred_route(Kind::TrueHd, true, true, true, true, false),
+            Mode::TrueHd
+        );
         assert_eq!(preferred_route(Kind::TrueHd, true, true, true, false, false), Mode::Off);
     }
 
@@ -1058,8 +1077,14 @@ mod tests {
         assert_eq!(preferred_route(Kind::DtsHd, true, true, true, true, true), Mode::Dts);
         assert_eq!(preferred_route(Kind::DtsHd, true, true, true, false, true), Mode::Off);
         assert_eq!(preferred_route(Kind::DtsHd, false, true, false, false, true), Mode::Off);
-        assert_eq!(preferred_route(Kind::DtsHd, true, false, false, false, false), Mode::NativeDts);
-        assert_eq!(preferred_route(Kind::Dts, true, true, false, false, true), Mode::NativeDts);
+        assert_eq!(
+            preferred_route(Kind::DtsHd, true, false, false, false, false),
+            Mode::NativeDts
+        );
+        assert_eq!(
+            preferred_route(Kind::Dts, true, true, false, false, true),
+            Mode::NativeDts
+        );
         assert_eq!(preferred_route(Kind::Dts, false, false, false, false, false), Mode::Off);
     }
 
