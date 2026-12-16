@@ -371,9 +371,10 @@ impl Player {
                 audio: it
                     .audio
                     .iter()
-                    .map(|a| AudioRow {
+                    .enumerate()
+                    .map(|(n, a)| AudioRow {
                         index: a.index,
-                        name: a.name.clone(),
+                        name: film::audio_label(&a.lang, &a.format, &a.title, n + 1),
                         format: a.format.clone(),
                         lang: a.lang.clone(),
                     })
