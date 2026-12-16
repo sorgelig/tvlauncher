@@ -66,7 +66,7 @@ native-ipk: arm $(FFMPEG_ARM) $(LIBASS_ARM)
 	rm -rf dist/$(PKG) && mkdir -p dist/$(PKG)/lib
 	cp $(ARM_BIN) takeover.sh takeover-legacy.sh debloat.sh boot.sh native-home.py native-home-guard.sh install.sh LICENSE README.md THIRD-PARTY-NOTICES.md dist/$(PKG)/
 	cp build/ffmpeg-arm/*.so.* $(LIBASS_ARM) dist/$(PKG)/lib/
-	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.41_arm.ipk --native --payload dist/$(PKG)
+	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.42_arm.ipk --native --payload dist/$(PKG)
 
 # Extra distribution packages and corresponding library sources are for public releases.
 release: native-ipk
