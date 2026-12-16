@@ -25,8 +25,8 @@ fixtures/luna/listLaunchPoints.json:
 	sh tools/pull-fixtures.sh $(TV)
 
 # The FFmpeg libraries of the film player (LGPL, built from FFmpeg's own source; see tools/build-ffmpeg.sh).
-FFMPEG_ARM = build/ffmpeg-arm/libavformat-plx.so.63
-$(FFMPEG_ARM):
+FFMPEG_ARM = build/ffmpeg-arm/libswresample-plx.so.7
+$(FFMPEG_ARM): tools/build-ffmpeg.sh
 	sh tools/build-ffmpeg.sh arm
 
 ffmpeg-host:

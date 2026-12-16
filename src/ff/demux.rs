@@ -1497,6 +1497,23 @@ unsafe fn run(
                         Err(e) => break 'read Err(e),
                     }
                 }
+                if let (Some(c), Some(b)) = (conv.as_mut(), base) {
+                    converted.clear();
+                    if let Err(e) = c.finish(&mut converted) {
+                        break 'read Err(e);
+                    }
+                    for (t, bytes) in converted.drain(..) {
+                        audios += 1;
+                        if !q.push(Feed::Au(Au {
+                            video: false,
+                            key: true,
+                            pts_ns: (t - b).max(0),
+                            data: bytes,
+                        })) {
+                            break 'read Ok(());
+                        }
+                    }
+                }
                 q.push(Feed::End(ENDED.into()));
                 Ok(())
             } else {

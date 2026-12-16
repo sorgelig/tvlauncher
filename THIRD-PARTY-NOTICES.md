@@ -7,7 +7,7 @@ are listed below.
 
 ## FFmpeg (the film player)
 
-The package carries three FFmpeg 9.0.2 libraries in `lib/`: `libavutil-plx`, `libavcodec-plx` and `libavformat-plx`.
+The package carries four FFmpeg 9.0.2 libraries in `lib/`: `libavutil-plx`, `libavcodec-plx`, `libavformat-plx` and `libswresample-plx`.
 They are licensed under the GNU Lesser General Public License, version 2.1 or later
 (<https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html>). FFmpeg is a trademark of Fabrice Bellard.
 
