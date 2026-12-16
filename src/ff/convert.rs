@@ -875,9 +875,10 @@ mod tests {
                     let end = (start + 137).min(rate);
                     for (channel, freq) in s.mixed.iter_mut().zip([1000.0, 30_000.0, 0.0, 0.0, 0.0, 0.0]) {
                         channel.clear();
-                        channel.extend((start..end).map(|i| {
-                            (std::f64::consts::TAU * freq * f64::from(i) / f64::from(rate)).sin() as f32
-                        }));
+                        channel.extend(
+                            (start..end)
+                                .map(|i| (std::f64::consts::TAU * freq * f64::from(i) / f64::from(rate)).sin() as f32),
+                        );
                     }
                     s.convert(&mut out, false).unwrap();
                 }
