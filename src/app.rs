@@ -59,6 +59,17 @@ const APP_COLS: usize = 6;
 const APP_ROWS_VISIBLE: usize = 2;
 const APP_PITCH: f32 = 144.0 + 76.0;
 
+/// The fork's native Home package version, followed by the upstream Cargo version.
+fn launcher_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        let manifest = include_str!("../native-home/appinfo.json");
+        let info: serde_json::Value = serde_json::from_str(manifest).expect("valid native Home appinfo.json");
+        let fork = info["version"].as_str().expect("native Home package version");
+        format!("{fork}({})", env!("CARGO_PKG_VERSION"))
+    })
+}
+
 fn row_slots(row: usize, count: usize, single_row: bool) -> usize {
     if row == APPS && !single_row {
         count.div_ceil(APP_COLS)
@@ -1054,8 +1065,8 @@ impl App {
                 entry(
                     Act::None,
                     "Launcher",
-                    "Installed version of tvlauncher.",
-                    text(env!("CARGO_PKG_VERSION")),
+                    "Installed fork version (upstream version).",
+                    text(launcher_version()),
                 ),
                 entry(Act::None, "TV model", "Model reported by webOS.", text(info(0))),
                 entry(
@@ -4206,6 +4217,15 @@ mod tests {
         app_grid_step, home_row_step, row_slots, visible_tabs, watched_column, Item, Kind, Row, APPS, INPUTS, PINNED,
         PLEX, WATCH, YOUTUBE,
     };
+
+    #[test]
+    fn launcher_version_includes_native_package_and_upstream_versions() {
+        let manifest = include_str!("../native-home/appinfo.json");
+        let info: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        let fork = info["version"].as_str().unwrap();
+        let expected = format!("{fork}({})", env!("CARGO_PKG_VERSION"));
+        assert_eq!(super::launcher_version(), expected);
+    }
 
     #[test]
     fn apps_wrap_and_navigate_by_column() {
