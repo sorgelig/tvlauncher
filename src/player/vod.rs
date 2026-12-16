@@ -372,11 +372,19 @@ impl Player {
                     .audio
                     .iter()
                     .enumerate()
-                    .map(|(n, a)| AudioRow {
-                        index: a.index,
-                        name: film::audio_label(&a.lang, &a.format, &a.title, n + 1),
-                        format: a.format.clone(),
-                        lang: a.lang.clone(),
+                    .map(|(n, a)| {
+                        // Keep a server's display title when it has no separate language or title.
+                        let title = if crate::lang::canon(&a.lang).is_empty() && a.title.is_empty() {
+                            &a.name
+                        } else {
+                            &a.title
+                        };
+                        AudioRow {
+                            index: a.index,
+                            name: film::audio_label(&a.lang, &a.format, title, n + 1),
+                            format: a.format.clone(),
+                            lang: a.lang.clone(),
+                        }
                     })
                     .collect(),
                 subs: it
