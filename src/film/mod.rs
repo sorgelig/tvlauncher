@@ -73,7 +73,11 @@ pub fn audio_format(codec: &str, channels: i64) -> String {
 /// The audio selector shows the source format even when the track has its own title.
 pub fn audio_label(lang: &str, format: &str, title: &str, n: usize) -> String {
     let lang = crate::lang::name(lang);
-    let mut label = if lang.is_empty() { format!("Track {n}") } else { lang.clone() };
+    let mut label = if lang.is_empty() {
+        format!("Track {n}")
+    } else {
+        lang.clone()
+    };
     let format = format.trim();
     if !format.is_empty() {
         label.push_str(&format!(" ({format})"));
@@ -336,9 +340,15 @@ mod tests {
 
     #[test]
     fn audio_labels_include_source_format_and_title() {
-        assert_eq!(audio_label("eng", "E-AC3 5.1", "Amazon eng", 1), "English (E-AC3 5.1) - Amazon eng");
+        assert_eq!(
+            audio_label("eng", "E-AC3 5.1", "Amazon eng", 1),
+            "English (E-AC3 5.1) - Amazon eng"
+        );
         assert_eq!(audio_label("fra", "DTS 5.1", "", 2), "French (DTS 5.1)");
-        assert_eq!(audio_label("und", "TrueHD 7.1", "Original", 3), "Track 3 (TrueHD 7.1) - Original");
+        assert_eq!(
+            audio_label("und", "TrueHD 7.1", "Original", 3),
+            "Track 3 (TrueHD 7.1) - Original"
+        );
         assert_eq!(audio_label("en", "AC3 5.1", "English", 1), "English (AC3 5.1)");
         assert_eq!(audio_label("en", "AC3 5.1", "AC3 5.1", 1), "English (AC3 5.1)");
         assert_eq!(audio_label("en", "", "Commentary", 1), "English - Commentary");
