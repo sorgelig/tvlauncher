@@ -324,9 +324,6 @@ pub struct App {
     px_pending: bool,
     /// Set while an app is being uninstalled; the app list is read again when it ends.
     rm_rx: Option<Receiver<()>>,
-    /// `hbr.sh status` as last read, and the install or removal running now.
-    hbr: Option<String>,
-    hbr_rx: Option<Receiver<String>>,
     /// First paint on the TV: apps and inputs are fetched on a thread.
     luna_rx: Option<Receiver<(Vec<u8>, Vec<u8>)>>,
     tv_info: Option<[String; 2]>,
@@ -477,8 +474,6 @@ impl App {
             yt_pending: false,
             px_pending: false,
             rm_rx: None,
-            hbr: None,
-            hbr_rx: None,
             luna_rx: None,
             tv_info: None,
             tv_info_rx: None,
@@ -799,11 +794,7 @@ impl App {
                 "Decide whether the launcher starts with the TV.",
             ),
             ("Ads and privacy", Icon::Lock, "Manage LG ads, tracking and telemetry."),
-            (
-                "Receiver setup",
-                Icon::Audio,
-                "Configure ARC audio compatibility and eARC support.",
-            ),
+            ("Receiver setup", Icon::Audio, "Configure ARC audio compatibility."),
             (
                 "Diagnostics",
                 Icon::Info,
@@ -958,32 +949,16 @@ impl App {
             entry(
                 Act::Lossless,
                 "Lossless audio to a receiver",
-                "Send DTS and DTS-HD MA unchanged. For TrueHD, Atmos and DTS:X, see This TV → Receiver setup.",
+                "Use the optional lossless receiver route when supported. Native DTS is selected automatically.",
                 Value::Switch(self.prefs.lossless),
             ),
         ];
-        let mut receiver = {
-            let state = match self.hbr.as_deref() {
-                _ if self.hbr_rx.is_some() => "Working...",
-                Some(s) if s.contains("not installed") => "Not installed",
-                Some(s) if s.contains("active") && !s.contains("not active") => "Installed",
-                Some(s) if s.contains("not active") => "Restart the TV",
-                Some(s) if s.contains("REFUSED") => "Refused",
-                _ => "Unknown",
-            };
-            vec![entry(
-                Act::Hbr,
-                "Atmos, TrueHD and DTS:X (root)",
-                "Installs a kernel module that opens the 8-channel eARC link TrueHD, Atmos and DTS:X need. Tested on an LG C1 (03.53.45) only.",
-                text(state),
-            )]
-        };
-        receiver.push(entry(
+        let receiver = vec![entry(
             Act::ForceEac3Arc,
             "Force E-AC3 on ARC",
             "For DD+ capable ARC receivers that do not advertise it. Reapply before playback. Off stops applying; reboot to clear.",
             Value::Switch(crate::player::arc::enabled(&self.luna.root)),
-        ));
+        )];
         let host = |url: &str| {
             let rest = url.split_once("://").map_or(url, |(_, r)| r);
             rest.split(['/', '?']).next().unwrap_or(rest).to_string()
@@ -1175,10 +1150,6 @@ impl App {
         };
         self.in_settings = true;
         self.mode = Mode::Settings(Box::new(page));
-    }
-
-    fn load_hbr(&mut self) {
-        self.hbr = self.luna.root.is_empty().then(data::hbr_status);
     }
 
     fn open_settings(&mut self) {
@@ -2022,14 +1993,6 @@ impl App {
             match list {
                 Some(list) => self.apply_watching(list),
                 None => self.pick_home_bg(false),
-            }
-        }
-        if let Some(Ok(line)) = self.hbr_rx.as_ref().map(|rx| rx.try_recv()) {
-            self.hbr_rx = None;
-            log(&format!("hbr: {line}"));
-            self.load_hbr();
-            if matches!(self.mode, Mode::Settings(_)) {
-                self.show_settings();
             }
         }
         if self.rm_rx.as_ref().is_some_and(|rx| rx.try_recv().is_ok()) {
@@ -3006,7 +2969,6 @@ impl App {
             Act::AddProfile => return self.add_profile(),
             Act::ThisTv(section) => {
                 self.device_settings = Some(section);
-                self.load_hbr();
                 if self.tv_info.is_none() && self.tv_info_rx.is_none() {
                     let (tx, rx) = channel();
                     self.tv_info_rx = Some(rx);
@@ -3144,13 +3106,6 @@ impl App {
         if act == Act::ForceEac3Arc {
             if let Err(e) = crate::player::arc::toggle(&self.luna.root) {
                 log(&format!("ARC: could not save preference: {e}"));
-            }
-            return self.show_settings();
-        }
-        if act == Act::Hbr {
-            if self.hbr_rx.is_none() && self.luna.root.is_empty() {
-                let remove = self.hbr.as_deref().is_some_and(|s| !s.contains("not installed"));
-                self.hbr_rx = Some(data::hbr_run(if remove { "remove" } else { "install" }, self.wake));
             }
             return self.show_settings();
         }

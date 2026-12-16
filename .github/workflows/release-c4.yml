@@ -63,7 +63,7 @@ jobs:
           cargo fmt --check
           cargo clippy --release --all-targets -- -D warnings
           cargo test --release
-          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover-legacy.sh boot.sh debloat.sh install.sh hbr/hbr.sh
+          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover-legacy.sh boot.sh debloat.sh install.sh
           sh -n takeover.sh
           sh -n tools/webosbrew-early.sh
           sh -n standalone/launch.sh

@@ -63,11 +63,9 @@ if "--payload" in sys.argv:
              "debloat.sh", "native-home.py", "native-home-guard.sh", "LICENSE",
              "THIRD-PARTY-NOTICES.md"]
     paths = [payload / n for n in names]
-    for folder in ("lib", "hbr"):
-        paths.extend(sorted((payload / folder).iterdir()))
-    paths.extend(sorted(payload.glob("earc_route-*-source.tar.gz")))
-    if not any(p.parent.name == "lib" for p in paths) or not any(p.parent.name == "hbr" for p in paths):
-        raise SystemExit("Missing player or receiver support libraries")
+    paths.extend(sorted((payload / "lib").iterdir()))
+    if not any(p.parent.name == "lib" for p in paths):
+        raise SystemExit("Missing player support libraries")
     payload_entries = []
     manifest = {"version": info["version"], "files": {}}
     for path in paths:

@@ -19,7 +19,7 @@ Press Home to pick up where you left off on Jellyfin or Plex, see what’s on li
 - **Choose a library language per profile.** [Use a linked Seerr account](docs/guide.md#library-language) to show translated titles and summaries in your libraries without changing server metadata, audio or subtitles.
 - **Discover something new.** [Connect Seerr and optionally Watcharr](docs/guide.md#discover) to browse missing titles, request films or seasons, and get suggestions from your watched history and ratings. Discover does not save outside-library artwork or metadata to disk; library Search still works offline.
 - **Play films and episodes in the launcher.** Get chapters, seek thumbnails, subtitle and audio controls, and skip or next-episode prompts when the server provides the relevant metadata. The built-in player remembers your subtitle choices per title and profile. You can also open titles in an external app, such as Native Jelly or PlxNative.
-- **Send surround audio to your receiver.** The player supports AAC, Dolby Digital (AC-3) and Dolby Digital Plus (E-AC-3, including Atmos). Optional [passthrough](#dts-truehd-and-earc) sends DTS, DTS-HD Master Audio, DTS:X and Dolby TrueHD (including Atmos) to a compatible receiver. DTS:X, TrueHD and high-bitrate DTS-HD MA require the optional high-bitrate eARC module.
+- **Send surround audio to your receiver.** The player supports AAC, Dolby Digital (AC-3) and Dolby Digital Plus (E-AC-3, including Atmos). Native DTS core passthrough and local E-AC-3 conversion support ARC receivers. See [receiver compatibility](#dts-truehd-and-earc).
 - **Watch live TV from your own source.** Bring an M3U playlist or Xtream Codes login and an XMLTV guide. Browse what’s on now and next, favourite channels and watch in the built-in player. No channels are bundled.
 - **Give each viewer a profile.** Managers, Adults and Kids can have separate media sign-ins, tabs and playback preferences, with illustrated avatars and optional PINs. Managers can choose which apps Kids see.
 - **Keep shared settings separate.** Use **This TV** to manage startup, receiver setup, live sources, opt-in unofficial YouTube recommendations and optional blocking of LG ads and telemetry. **Diagnostics** shows the TV model, firmware, launcher version and last completed library refreshes.
@@ -99,9 +99,11 @@ The built-in player uses LG’s hardware decoder when the TV supports the stream
 
 ### DTS, TrueHD and eARC
 
-The optional receiver path is **passthrough, not decoding**: it swaps the audio bursts produced by LG’s pipeline while LG keeps the playback clock. It supports DTS and DTS-HD MA; **TrueHD (including Atmos), DTS:X and high-bitrate DTS-HD MA** need the optional high-bitrate eARC kernel module. Without the module, TrueHD falls back to AC-3 and DTS tracks can fall back to a lower-rate stream or the DTS core.
+On TVs advertising native DTS, the player sends the DTS core directly. TrueHD and other supported decoded audio are locally converted to E-AC-3 when the lossless route is unavailable. Full native DTS-HD MA/X and TrueHD from internal applications over eARC remain unverified on this branch.
 
-Enable **Profiles → [profile] → Playback → Lossless audio to a receiver** and set LG’s **Digital Sound Output** to **Pass Through**. The module is separate, under **This TV → Receiver setup**. It checks the running kernel before loading and has only been tested on the LG C1 with firmware **03.53.45**. The author has verified tvlauncher’s passthrough on a real receiver. [Native Jelly PR #46](https://github.com/sostk/native-jelly/pull/46) documents the original implementation and its receiver test results.
+Set LG's **Digital Sound Output** to **Pass Through**. For ARC receivers that decode DD+ but omit it from their CEC capabilities (verified on Yamaha RX-V771), enable **Settings → This TV → Receiver setup → Force E-AC3 on ARC**. The override is reapplied before built-in playback, only on ARC. Turning it off stops reapplying it; reboot to clear the current override.
+
+The legacy optional carrier path remains available via **Profiles → [profile] → Playback → Lossless audio to a receiver**. HBR requires an independently installed compatible `earc_route` driver; no driver or installer is bundled. [Native Jelly PR #46](https://github.com/sostk/native-jelly/pull/46) documents the original implementation.
 
 ## Build and contribute
 
