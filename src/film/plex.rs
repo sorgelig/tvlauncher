@@ -96,6 +96,7 @@ pub fn item_from(conn: &Conn, o: &Value) -> Option<Item> {
                 let mut t = Track::new(index, name);
                 t.lang = lang.clone();
                 t.key = sid;
+                t.title = s["title"].as_str().unwrap_or_default().into();
                 t.format = super::audio_format(
                     s["codec"].as_str().unwrap_or_default(),
                     s["channels"].as_i64().unwrap_or_default(),

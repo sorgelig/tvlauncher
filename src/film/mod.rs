@@ -70,6 +70,26 @@ pub fn audio_format(codec: &str, channels: i64) -> String {
     format!("{codec} {layout}")
 }
 
+/// The audio selector shows the source format even when the track has its own title.
+pub fn audio_label(lang: &str, format: &str, title: &str, n: usize) -> String {
+    let lang = crate::lang::name(lang);
+    let mut label = if lang.is_empty() {
+        format!("Track {n}")
+    } else {
+        lang.clone()
+    };
+    let format = format.trim();
+    if !format.is_empty() {
+        label.push_str(&format!(" ({format})"));
+    }
+    let title = title.trim();
+    if !title.is_empty() && !title.eq_ignore_ascii_case(&lang) && !title.eq_ignore_ascii_case(format) {
+        label.push_str(" - ");
+        label.push_str(title);
+    }
+    label
+}
+
 /// A subtitle codec as the menu shows it, from FFmpeg's, Jellyfin's or Plex's name for it.
 pub fn sub_format(codec: &str) -> String {
     match codec.to_lowercase().as_str() {
@@ -316,6 +336,22 @@ mod tests {
         assert_eq!(audio_format("flac", 1), "FLAC Mono");
         assert_eq!(audio_format("aac", 0), "AAC");
         assert_eq!(audio_format("", 6), "Unknown audio format");
+    }
+
+    #[test]
+    fn audio_labels_include_source_format_and_title() {
+        assert_eq!(
+            audio_label("eng", "E-AC3 5.1", "Amazon eng", 1),
+            "English (E-AC3 5.1) - Amazon eng"
+        );
+        assert_eq!(audio_label("fra", "DTS 5.1", "", 2), "French (DTS 5.1)");
+        assert_eq!(
+            audio_label("und", "TrueHD 7.1", "Original", 3),
+            "Track 3 (TrueHD 7.1) - Original"
+        );
+        assert_eq!(audio_label("en", "AC3 5.1", "English", 1), "English (AC3 5.1)");
+        assert_eq!(audio_label("en", "AC3 5.1", "AC3 5.1", 1), "English (AC3 5.1)");
+        assert_eq!(audio_label("en", "", "Commentary", 1), "English - Commentary");
     }
 
     #[test]

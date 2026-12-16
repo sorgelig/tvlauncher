@@ -405,25 +405,16 @@ extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
     io.range.position()
 }
 
-fn channels_name(n: i32) -> String {
-    match n {
-        1 => "Mono".into(),
-        2 => "Stereo".into(),
-        6 => "5.1".into(),
-        7 => "6.1".into(),
-        8 => "7.1".into(),
-        n => format!("{n}ch"),
-    }
-}
-
-/// "French - AC3 5.1" or, when the file names the track, "French - Director's commentary".
+/// An audio label with its source format, or the existing subtitle name.
 unsafe fn track_name(f: &Fns, s: *mut AVStream, codec: &str, channels: Option<i32>, n: usize) -> String {
-    let lang = crate::lang::name(&stream_tag(f, s, c"language").unwrap_or_default());
+    let lang = stream_tag(f, s, c"language").unwrap_or_default();
     let title = stream_tag(f, s, c"title").or_else(|| stream_tag(f, s, c"name"));
-    let tech = match channels {
-        Some(c) => format!("{} {}", codec.to_uppercase(), channels_name(c)),
-        None => codec.to_uppercase(),
-    };
+    if let Some(c) = channels {
+        let format = crate::film::audio_format(codec, i64::from(c));
+        return crate::film::audio_label(&lang, &format, title.as_deref().unwrap_or_default(), n);
+    }
+    let lang = crate::lang::name(&lang);
+    let tech = codec.to_uppercase();
     let mut parts: Vec<String> = vec![];
     if !lang.is_empty() {
         parts.push(lang);
