@@ -24,7 +24,7 @@ with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as t:
     def get(name):
         return t.extractfile(prefix + name).read()
     info = json.loads(get("appinfo.json"))
-    assert info["version"] == "0.1.38"
+    assert info["version"] == "0.1.39"
     for name in ["native-probe", "payload/tvlauncher"]:
         data = get(name)
         assert data[:4] == b"\x7fELF" and data[4] == 1 and data[18:20] == b"\x28\x00"
@@ -32,7 +32,8 @@ with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as t:
     for name in ["takeover.sh", "takeover-legacy.sh", "boot.sh", "debloat.sh", "native-home.py",
                  "native-home-guard.sh", "LICENSE", "THIRD-PARTY-NOTICES.md"]:
         assert prefix + "payload/" + name in names, name
-    assert prefix + "payload/lib/libavformat-plx.so.63" in names
+    for lib in ["avformat-plx.so.63", "avcodec-plx.so.63", "avutil-plx.so.61", "swresample-plx.so.7"]:
+        assert prefix + "payload/lib/lib" + lib in names, lib
     assert prefix + "payload/lib/libass-plx.so.0" in names
     assert not any(n.startswith(prefix + "payload/hbr/") or "earc_route-" in n for n in names)
     assert all(t.getmember(n).isfile() for n in names)

@@ -61,6 +61,22 @@ jobs:
           sh tools/debloat-test.sh
           sh tools/early-test.sh
 
+      - name: FFmpeg for resampling tests (cached)
+        id: ffmpeg-host
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ffmpeg-host
+            build/ffmpeg-*.tar.xz
+          key: ffmpeg-host-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
+
+      - name: FFmpeg for resampling tests (build)
+        if: steps.ffmpeg-host.outputs.cache-hit != 'true'
+        run: sh tools/build-ffmpeg.sh host
+
+      - name: Resampling tests against bundled FFmpeg
+        run: cargo test --release host_resampler -- --ignored
+
       - name: webOS NDK (cached)
         id: ndk
         uses: actions/cache@v4
@@ -122,7 +138,7 @@ jobs:
           else
             make native-ipk NIGHTLY="$NIGHTLY"
           fi
-          python3 tools/check-native-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.38_arm.ipk
+          python3 tools/check-native-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.39_arm.ipk
           # the precompiled std would emit an ARMv6 barrier that is SIGILL on the TV
           n=$(~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-objdump -d target/arm-unknown-linux-gnueabi/release/tvlauncher | grep -c p15 || true)
           [ "$n" = 0 ] || { echo "::error::the binary contains $n CP15 instructions"; exit 1; }

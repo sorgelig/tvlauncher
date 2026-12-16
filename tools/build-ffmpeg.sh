@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the three FFmpeg libraries the film player reads files with: libavutil, libavcodec and libavformat.
+# Builds the four FFmpeg libraries the film player uses: libavutil, libavcodec, libavformat and libswresample.
 # Usage: tools/build-ffmpeg.sh arm     for the TV (needs the webOS NDK, see README), into build/ffmpeg-arm
 #        tools/build-ffmpeg.sh host    for this computer's simulator, into build/ffmpeg-host
 #
@@ -54,7 +54,7 @@ esac
 ./configure --prefix=/plx "$@" \
   --build-suffix=-plx --enable-shared --disable-static --enable-pic \
   --extra-cflags='-Dstatic_assert=_Static_assert' \
-  --disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
+  --disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-swscale --enable-swresample \
   --disable-network --disable-debug --enable-small --disable-everything --disable-autodetect \
   --enable-zlib \
   --enable-demuxer=matroska,mov,mpegts,h264,hevc,avi \
@@ -68,7 +68,7 @@ esac
 make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" > "$WORK/build.log" 2>&1 || { tail -20 "$WORK/build.log" >&2; exit 1; }
 make install DESTDIR="$WORK/dest" > "$WORK/install.log" 2>&1
 
-for lib in avutil:61 avcodec:63 avformat:63; do
+for lib in avutil:61 swresample:7 avcodec:63 avformat:63; do
   name=${lib%:*}; major=${lib#*:}
   if [ "$TARGET" = arm ]; then
     cp -L "$WORK/dest/plx/lib/lib$name-plx.so.$major" "$OUT/lib$name-plx.so.$major"

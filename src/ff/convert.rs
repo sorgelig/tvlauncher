@@ -3,7 +3,8 @@
 //! those formats (`devcaps::CONVERTED_AUDIO_CODECS`) then direct-plays: the server sends the file's
 //! own bytes and converts nothing. The idea is SchulzCode/WebOS-Jellyfin-Native's (0BSD).
 //!
-//! **Output.** Mono, stereo or 5.1 E-AC-3 at the source's own rate (48, 44.1 or 32 kHz):
+//! **Output.** Mono, stereo or 5.1 E-AC-3 at 48, 44.1 or 32 kHz (higher source rates are
+//! resampled to 48 kHz with libswresample):
 //! 3072 kb/s for 5.1, 1536 kb/s for stereo, 768 kb/s for mono. 7.1 folds into 5.1
 //! (each back channel joins its side channel at -3 dB). At high bitrates the encoder may
 //! use fewer than six blocks per frame; the FIFO uses the encoder's actual frame size.
@@ -17,18 +18,30 @@
 //! **Timing.** Output time is counted in samples from an anchor: the first decoded audio after an
 //! open or a seek takes its packet's timestamp, and every E-AC-3 frame after it is
 //! `anchor + samples emitted / rate`. A packet that lands more than [`REANCHOR_NS`] away from that
-//! count (a gap or overlap in the source) re-anchors on it and drops the partial frame in hand.
+//! count (a gap or overlap in the source) re-anchors on it and drops the partial frame and
+//! resampler history. The timestamp comparison includes the resampler's buffered samples.
 //!
-//! The mixing, sample conversion and framing below are pure and host-tested; only [`Converter`]
-//! touches FFmpeg.
+//! The mixing, sample conversion and framing below are pure and host-tested; the resampler and
+//! [`Converter`] use FFmpeg.
 use super::*;
 use crate::sdl::log;
 fn ff() -> &'static Fns {
     lib().expect("FFmpeg loaded before a track is opened")
 }
 
-/// The source rates E-AC-3 can carry.
+/// The rates the E-AC-3 encoder can carry.
 const AC3_RATES: [i32; 3] = [48_000, 44_100, 32_000];
+
+/// Keep already supported rates unchanged; higher rates use the movie/ARC rate.
+fn output_rate(rate: i32) -> Option<i32> {
+    if AC3_RATES.contains(&rate) {
+        Some(rate)
+    } else if rate > 48_000 {
+        Some(48_000)
+    } else {
+        None
+    }
+}
 
 /// How far a packet's timestamp may stray from the sample count before the count is re-anchored.
 pub const REANCHOR_NS: i64 = 100_000_000;
@@ -251,6 +264,13 @@ pub fn mix_into(
     true
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anchor {
+    Missing,
+    Ready,
+    Reset,
+}
+
 /// Mixed samples waiting for a whole E-AC-3 frame, and the clock that stamps each frame.
 #[derive(Debug)]
 pub struct Fifo {
@@ -281,27 +301,29 @@ impl Fifo {
         base + (i128::from(samples) * 1_000_000_000 / i128::from(self.rate)) as i64
     }
 
-    /// Before appending decoded audio whose packet said `pts_ns`. False while there is no anchor
-    /// to count from yet (no timestamp seen since the reset): the caller drops that audio.
-    pub fn anchor(&mut self, pts_ns: Option<i64>) -> bool {
+    /// Before appending decoded audio whose packet said `pts_ns`. The delayed samples are still
+    /// held by the resampler, but count towards the time of the next incoming packet.
+    fn anchor(&mut self, pts_ns: Option<i64>, delayed: i64) -> Anchor {
         match (self.base_ns, pts_ns) {
-            (None, None) => false,
+            (None, None) => Anchor::Missing,
             (None, Some(pts)) => {
                 self.base_ns = Some(pts);
                 self.emitted = 0;
-                true
+                Anchor::Ready
             }
-            (Some(_), None) => true,
+            (Some(_), None) => Anchor::Ready,
             (Some(_), Some(pts)) => {
-                let expected = self.at(self.emitted + self.pending());
+                let expected = self.at(self.emitted + self.pending() + delayed);
                 if (pts - expected).abs() > REANCHOR_NS {
                     for c in &mut self.chans {
                         c.clear();
                     }
                     self.base_ns = Some(pts);
                     self.emitted = 0;
+                    Anchor::Reset
+                } else {
+                    Anchor::Ready
                 }
-                true
             }
         }
     }
@@ -330,7 +352,7 @@ pub fn eac3_bitrate(channels: usize) -> i64 {
 pub unsafe fn can_convert(cp: *const AVCodecParameters) -> bool {
     let layout = &(*cp).ch_layout;
     !(ff().avcodec_find_decoder)((*cp).codec_id).is_null()
-        && AC3_RATES.contains(&(*cp).sample_rate)
+        && output_rate((*cp).sample_rate).is_some()
         && plan_mix(layout.order, layout.nb_channels, layout.u_mask).is_some()
 }
 
@@ -396,6 +418,98 @@ impl BitrateMeter {
     }
 }
 
+/// Stateful planar-float resampler, after the existing channel mix. It has the same input and
+/// output layout, so libswresample only changes the sampling rate, never the channel routing.
+struct Resampler {
+    ctx: *mut SwrContext,
+    mixed: Vec<Vec<f32>>,
+}
+
+impl Resampler {
+    unsafe fn open(mix: &Mix, input_rate: i32, output_rate: i32) -> Result<Self, String> {
+        let layout = AVChannelLayout {
+            order: ORDER_NATIVE,
+            nb_channels: mix.out_channels as c_int,
+            u_mask: mix.out_mask,
+            opaque: std::ptr::null_mut(),
+        };
+        let mut resampler = Self {
+            ctx: std::ptr::null_mut(),
+            mixed: vec![Vec::new(); mix.out_channels],
+        };
+        let r = (ff().swr_alloc_set_opts2)(
+            &mut resampler.ctx,
+            &layout,
+            fmt::FLTP,
+            output_rate,
+            &layout,
+            fmt::FLTP,
+            input_rate,
+            0,
+            std::ptr::null_mut(),
+        );
+        if r < 0 {
+            return Err(format!("audio resampler allocation failed ({r})"));
+        }
+        let r = (ff().swr_init)(resampler.ctx);
+        if r < 0 {
+            return Err(format!("audio resampler would not open ({r})"));
+        }
+        Ok(resampler)
+    }
+
+    unsafe fn reset(&mut self) -> Result<(), String> {
+        (ff().swr_close)(self.ctx);
+        let r = (ff().swr_init)(self.ctx);
+        if r < 0 {
+            return Err(format!("audio resampler reset failed ({r})"));
+        }
+        Ok(())
+    }
+
+    unsafe fn delay(&self, rate: i32) -> i64 {
+        (ff().swr_get_delay)(self.ctx, i64::from(rate)).max(0)
+    }
+
+    /// Append the actual number of output samples to the FIFO. The bound includes buffered input,
+    /// and the next call keeps the fractional phase and filter history, even for tiny packets.
+    unsafe fn convert(&mut self, out: &mut [Vec<f32>], flush: bool) -> Result<usize, String> {
+        let count = if flush { 0 } else { self.mixed[0].len() as c_int };
+        let capacity = (ff().swr_get_out_samples)(self.ctx, count);
+        if capacity < 0 {
+            return Err(format!("audio resampler output bound failed ({capacity})"));
+        }
+        let base = out[0].len();
+        let mut inputs = [std::ptr::null(); 6];
+        let mut outputs = [std::ptr::null_mut(); 6];
+        for (i, channel) in out.iter_mut().enumerate() {
+            channel.resize(base + capacity as usize, 0.0);
+            outputs[i] = channel.as_mut_ptr().add(base).cast::<u8>();
+            inputs[i] = self.mixed[i].as_ptr().cast::<u8>();
+        }
+        let r = (ff().swr_convert)(
+            self.ctx,
+            outputs.as_ptr(),
+            capacity,
+            if flush { std::ptr::null() } else { inputs.as_ptr() },
+            count,
+        );
+        for channel in out {
+            channel.truncate(base + r.max(0) as usize);
+        }
+        if r < 0 {
+            return Err(format!("audio resampling failed ({r})"));
+        }
+        Ok(r as usize)
+    }
+}
+
+impl Drop for Resampler {
+    fn drop(&mut self) {
+        unsafe { (ff().swr_free)(&mut self.ctx) };
+    }
+}
+
 /// The decoder, the E-AC-3 encoder and the mix between them, for one opened track.
 pub struct Converter {
     dec: *mut AVCodecContext,
@@ -404,9 +518,11 @@ pub struct Converter {
     enc_frame: *mut c_void,
     pkt: *mut AVPacket,
     mix: Mix,
+    resampler: Option<Resampler>,
     fifo: Fifo,
     frame_size: usize,
     rate: i32,
+    input_rate: i32,
     in_channels: i32,
     /// Packets the decoder rejected, for one log line per run of them.
     bad_packets: u32,
@@ -433,10 +549,10 @@ impl Converter {
         let name = std::ffi::CStr::from_ptr((ff().avcodec_get_name)((*cp).codec_id))
             .to_string_lossy()
             .into_owned();
-        let rate = (*cp).sample_rate;
-        if !AC3_RATES.contains(&rate) {
-            return Err(format!("{name} at {rate} Hz: E-AC-3 carries 48, 44.1 and 32 kHz only"));
-        }
+        let input_rate = (*cp).sample_rate;
+        let Some(rate) = output_rate(input_rate) else {
+            return Err(format!("{name} at {input_rate} Hz: unsupported sample rate"));
+        };
         let layout = &(*cp).ch_layout;
         let Some(mix) = plan_mix(layout.order, layout.nb_channels, layout.u_mask) else {
             return Err(format!(
@@ -448,15 +564,22 @@ impl Converter {
         if codec.is_null() {
             return Err(format!("no {name} decoder in this build"));
         }
+        let resampler = if input_rate != rate {
+            Some(Resampler::open(&mix, input_rate, rate)?)
+        } else {
+            None
+        };
         let mut c = Converter {
             dec: (ff().avcodec_alloc_context3)(codec),
             enc: std::ptr::null_mut(),
             dec_frame: (ff().av_frame_alloc)(),
             enc_frame: (ff().av_frame_alloc)(),
             pkt: (ff().av_packet_alloc)(),
+            resampler,
             fifo: Fifo::new(mix.out_channels, rate),
             frame_size: 0,
             rate,
+            input_rate,
             in_channels: layout.nb_channels,
             bad_packets: 0,
             meter: BitrateMeter::default(),
@@ -550,6 +673,9 @@ impl Converter {
             c.mix.out_name,
             bitrate / 1000
         );
+        if input_rate != rate {
+            c.desc.push_str(&format!(" ({input_rate} -> {rate} Hz)"));
+        }
         Ok(c)
     }
 
@@ -577,14 +703,21 @@ impl Converter {
             let format = peek_i32(f, FRAME_FORMAT);
             let rate = peek_i32(f, FRAME_SAMPLE_RATE);
             let channels = peek_i32(f, FRAME_CH_LAYOUT + 4);
-            if rate != self.rate || channels != self.in_channels {
+            if rate != self.input_rate || channels != self.in_channels {
                 (ff().av_frame_unref)(f);
                 return Err(format!("source changed to {rate} Hz / {channels}ch mid-stream"));
             }
             // Only the packet's first frame carries its timestamp; the rest continue the count.
-            let anchored = self.fifo.anchor(if first { pts_ns } else { None });
+            let delayed = self.resampler.as_ref().map_or(0, |s| s.delay(self.rate));
+            let anchored = self.fifo.anchor(if first { pts_ns } else { None }, delayed);
             first = false;
-            if anchored {
+            if let (Anchor::Reset, Some(s)) = (anchored, &mut self.resampler) {
+                if let Err(e) = s.reset() {
+                    (ff().av_frame_unref)(f);
+                    return Err(e);
+                }
+            }
+            if anchored != Anchor::Missing {
                 let Some(bps) = bytes_per_sample(format) else {
                     (ff().av_frame_unref)(f);
                     return Err(format!(
@@ -607,12 +740,36 @@ impl Converter {
                         }
                     })
                     .collect();
-                if !mix_into(format, &planes, ch, samples, &self.mix, &mut self.fifo.chans) {
+                let mixed = if let Some(s) = &mut self.resampler {
+                    for channel in &mut s.mixed {
+                        channel.clear();
+                    }
+                    mix_into(format, &planes, ch, samples, &self.mix, &mut s.mixed)
+                } else {
+                    mix_into(format, &planes, ch, samples, &self.mix, &mut self.fifo.chans)
+                };
+                if !mixed {
                     (ff().av_frame_unref)(f);
                     return Err("decoded frame is shorter than it says".into());
                 }
+                if let Some(s) = &mut self.resampler {
+                    if let Err(e) = s.convert(&mut self.fifo.chans, false) {
+                        (ff().av_frame_unref)(f);
+                        return Err(e);
+                    }
+                }
             }
             (ff().av_frame_unref)(f);
+            self.encode(out)?;
+        }
+        Ok(())
+    }
+
+    /// Drain the resampling filter at EOF, then encode any complete remaining frame.
+    /// As with the original same-rate conversion, an incomplete final encoder frame is dropped.
+    pub unsafe fn finish(&mut self, out: &mut Vec<(i64, Vec<u8>)>) -> Result<(), String> {
+        if let Some(s) = &mut self.resampler {
+            while s.convert(&mut self.fifo.chans, true)? != 0 {}
             self.encode(out)?;
         }
         Ok(())
@@ -675,6 +832,133 @@ mod tests {
     use super::*;
 
     const NATIVE: c_int = ORDER_NATIVE;
+
+    #[test]
+    fn supported_rates_are_preserved_and_high_rates_become_48k() {
+        for rate in [32_000, 44_100, 48_000] {
+            assert_eq!(output_rate(rate), Some(rate));
+        }
+        for rate in [64_000, 88_200, 96_000, 176_400, 192_000, 384_000] {
+            assert_eq!(output_rate(rate), Some(48_000));
+        }
+        for rate in [0, -1, 22_050] {
+            assert_eq!(output_rate(rate), None);
+        }
+    }
+
+    #[test]
+    fn resampler_delay_counts_towards_the_next_packet_timestamp() {
+        let mut f = Fifo::new(1, 48_000);
+        assert_eq!(f.anchor(Some(0), 0), Anchor::Ready);
+        fill(&mut f, 4700);
+        // At precisely the discontinuity threshold relative to the total source time.
+        assert_eq!(f.anchor(Some(200_000_000), 100), Anchor::Ready);
+        assert_eq!(f.chans[0].len(), 4700);
+        assert_eq!(f.anchor(Some(200_000_001), 100), Anchor::Reset);
+        assert!(f.chans[0].is_empty());
+        fill(&mut f, 512);
+        assert_eq!(f.pop(512).unwrap().0, 200_000_001);
+    }
+
+    // This test runs against the very same FFmpeg release used on the TV. Ordinary host unit
+    // tests need no FFmpeg libraries; run this one after `make ffmpeg-host`.
+    #[test]
+    #[ignore = "needs the bundled host FFmpeg libraries"]
+    fn host_resampler_preserves_time_channels_and_filters_aliases() {
+        let mix = plan_mix(NATIVE, 6, OUT_5_1).unwrap();
+        for rate in [88_200, 96_000, 176_400, 192_000] {
+            unsafe {
+                let mut s = Resampler::open(&mix, rate, 48_000).unwrap();
+                let mut out = vec![Vec::new(); 6];
+                // Deliberately uneven packet lengths, including the fractional-rate cases.
+                for start in (0..rate).step_by(137) {
+                    let end = (start + 137).min(rate);
+                    for (channel, freq) in s.mixed.iter_mut().zip([1000.0, 30_000.0, 0.0, 0.0, 0.0, 0.0]) {
+                        channel.clear();
+                        channel.extend((start..end).map(|i| {
+                            (std::f64::consts::TAU * freq * f64::from(i) / f64::from(rate)).sin() as f32
+                        }));
+                    }
+                    s.convert(&mut out, false).unwrap();
+                }
+                while s.convert(&mut out, true).unwrap() != 0 {}
+                assert!(out.iter().all(|c| c.len() == 48_000), "{rate} Hz");
+                let rms = |c: &[f32]| {
+                    let middle = &c[100..c.len() - 100];
+                    (middle.iter().map(|v| v * v).sum::<f32>() / middle.len() as f32).sqrt()
+                };
+                assert!((rms(&out[0]) - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01);
+                assert!(rms(&out[1]) < 0.01, "30 kHz must not alias into the 48 kHz output");
+                assert!(out[2..].iter().flatten().all(|&v| v == 0.0));
+
+                // Reset with pending history, then ensure no samples from the previous section leak.
+                s.reset().unwrap();
+                for c in &mut s.mixed {
+                    c.clear();
+                    c.resize(1000, 0.8);
+                }
+                s.convert(&mut vec![Vec::new(); 6], false).unwrap();
+                s.reset().unwrap();
+                for c in &mut s.mixed {
+                    c.fill(0.0);
+                }
+                let mut clean = vec![Vec::new(); 6];
+                s.convert(&mut clean, false).unwrap();
+                while s.convert(&mut clean, true).unwrap() != 0 {}
+                assert!(!clean[0].is_empty());
+                assert!(clean.iter().flatten().all(|&v| v == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the bundled host FFmpeg libraries"]
+    fn host_resampler_and_encoder_emit_48k_eac3() {
+        unsafe {
+            for rate in [96_000, 192_000] {
+                let f = ff();
+                let mut cp = (f.avcodec_parameters_alloc)();
+                assert!(!cp.is_null());
+                (*cp).codec_type = AVMEDIA_TYPE_AUDIO;
+                (*cp).codec_id = 0x10000; // AV_CODEC_ID_PCM_S16LE
+                (*cp).format = fmt::S16;
+                (*cp).sample_rate = rate;
+                (*cp).bits_per_coded_sample = 16;
+                (*cp).block_align = 12;
+                (*cp).ch_layout = AVChannelLayout {
+                    order: ORDER_NATIVE,
+                    nb_channels: 6,
+                    u_mask: OUT_5_1,
+                    opaque: std::ptr::null_mut(),
+                };
+                assert!(can_convert(cp));
+                let converter = Converter::open(cp);
+                (f.avcodec_parameters_free)(&mut cp);
+                let mut converter = converter.unwrap();
+                let mut pkt = (f.av_packet_alloc)();
+                assert!(!pkt.is_null());
+                let mut out = Vec::new();
+                for i in 0..40 {
+                    // 25 ms of 5.1 PCM at the source rate.
+                    assert_eq!((f.av_new_packet)(pkt, rate / 40 * 12), 0);
+                    std::ptr::write_bytes((*pkt).data, 0, (*pkt).size as usize);
+                    converter.push(pkt, Some(i * 25_000_000), &mut out).unwrap();
+                    (f.av_packet_unref)(pkt);
+                }
+                (f.av_packet_free)(&mut pkt);
+                converter.finish(&mut out).unwrap();
+                let mut samples = 0i64;
+                for (pts, bytes) in out {
+                    let (count, rate) = eac3_frame(&bytes).unwrap();
+                    assert_eq!(rate, 48_000);
+                    assert_eq!(pts, samples * 1_000_000_000 / i64::from(rate));
+                    assert_eq!(bytes.len() as u64 * 8 * u64::from(rate) / u64::from(count), 3_072_000);
+                    samples += i64::from(count);
+                }
+                assert!((48_000 - 2 * converter.frame_size as i64..=48_000).contains(&samples));
+            }
+        }
+    }
 
     #[test]
     fn mono_and_stereo_pass_straight_through() {
@@ -816,8 +1100,8 @@ mod tests {
     #[test]
     fn frames_are_stamped_by_sample_count_from_the_first_timestamp() {
         let mut f = Fifo::new(2, 48_000);
-        assert!(!f.anchor(None), "nothing to count from yet");
-        assert!(f.anchor(Some(10_000_000_000)));
+        assert_eq!(f.anchor(None, 0), Anchor::Missing, "nothing to count from yet");
+        assert_eq!(f.anchor(Some(10_000_000_000), 0), Anchor::Ready);
         fill(&mut f, 1536 * 2 + 10);
         assert_eq!(f.pop(1536).unwrap().0, 10_000_000_000);
         assert_eq!(
@@ -832,11 +1116,11 @@ mod tests {
     #[test]
     fn a_timestamp_close_to_the_count_keeps_it_and_a_far_one_reanchors() {
         let mut f = Fifo::new(1, 48_000);
-        f.anchor(Some(0));
+        f.anchor(Some(0), 0);
         fill(&mut f, 4800); // 100 ms queued
-        assert!(f.anchor(Some(100_000_000 + REANCHOR_NS / 2)), "jitter keeps the count");
+        assert_eq!(f.anchor(Some(100_000_000 + REANCHOR_NS / 2), 0), Anchor::Ready);
         assert_eq!(f.chans[0].len(), 4800);
-        assert!(f.anchor(Some(5_000_000_000)));
+        assert_eq!(f.anchor(Some(5_000_000_000), 0), Anchor::Reset);
         assert!(f.chans[0].is_empty(), "a gap drops the partial frame");
         fill(&mut f, 1536);
         assert_eq!(f.pop(1536).unwrap().0, 5_000_000_000);

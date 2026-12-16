@@ -1,10 +1,10 @@
-//! The FFmpeg the package ships (libavformat, libavcodec and libavutil, LGPL, built by `tools/build-ffmpeg.sh` with a
+//! The FFmpeg the package ships (libavformat, libavcodec, libavutil and libswresample, LGPL, built by `tools/build-ffmpeg.sh` with a
 //! short component list and no network code), bound at run time with `dlopen`: a binary linked against them would
 //! not start on a TV where they are missing.
 //!
 //! The struct layouts and field offsets below are those of FFmpeg 9.0.2 for 32-bit ARM (the TV) and 64-bit (the
 //! desktop simulator), taken from Native Jelly's `rust-modules/src/ff.rs` (GPL-3.0), which checks them against the
-//! headers the libraries are built from. Majors 63 / 63 / 61 are asserted when the libraries load.
+//! headers the libraries are built from. Majors 63 / 63 / 61 / 7 are asserted when the libraries load.
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -26,6 +26,7 @@ pub enum AVCodec {}
 pub enum AVCodecContext {}
 pub enum AVStream {}
 pub enum AVClass {}
+pub enum SwrContext {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -234,6 +235,17 @@ table! {
     fn avformat_version() -> c_uint;
     fn avcodec_version() -> c_uint;
     fn avutil_version() -> c_uint;
+    fn swresample_version() -> c_uint;
+    fn swr_alloc_set_opts2(
+        *mut *mut SwrContext, *const AVChannelLayout, c_int, c_int,
+        *const AVChannelLayout, c_int, c_int, c_int, *mut c_void
+    ) -> c_int;
+    fn swr_init(*mut SwrContext) -> c_int;
+    fn swr_close(*mut SwrContext);
+    fn swr_free(*mut *mut SwrContext);
+    fn swr_get_delay(*mut SwrContext, i64) -> i64;
+    fn swr_get_out_samples(*mut SwrContext, c_int) -> c_int;
+    fn swr_convert(*mut SwrContext, *const *mut u8, c_int, *const *const u8, c_int) -> c_int;
     fn avformat_alloc_context() -> *mut AVFormatContext;
     fn avformat_open_input(*mut *mut AVFormatContext, *const c_char, *mut AVInputFormat, *mut *mut AVDictionary) -> c_int;
     fn avformat_find_stream_info(*mut AVFormatContext, *mut *mut AVDictionary) -> c_int;
@@ -346,16 +358,18 @@ pub fn lib() -> Result<&'static Fns, String> {
     FF.get_or_init(|| unsafe {
         // The dependency order: each library names the previous by SONAME, which only resolves when it is loaded.
         let util = open_lib("avutil", 61).ok_or("libavutil-plx is not installed")?;
+        let swr = open_lib("swresample", 7).ok_or("libswresample-plx is not installed")?;
         let codec = open_lib("avcodec", 63).ok_or("libavcodec-plx is not installed")?;
         let format = open_lib("avformat", 63).ok_or("libavformat-plx is not installed")?;
-        let f = Fns::load(&[format, codec, util])?;
-        let (a, b, c) = (
+        let f = Fns::load(&[format, codec, swr, util])?;
+        let (a, b, c, d) = (
             (f.avformat_version)() >> 16,
             (f.avcodec_version)() >> 16,
             (f.avutil_version)() >> 16,
+            (f.swresample_version)() >> 16,
         );
-        if (a, b, c) != (63, 63, 61) {
-            return Err(format!("FFmpeg majors {a}/{b}/{c}, this build is for 63/63/61"));
+        if (a, b, c, d) != (63, 63, 61, 7) {
+            return Err(format!("FFmpeg majors {a}/{b}/{c}/{d}, this build is for 63/63/61/7"));
         }
         Ok(f)
     })

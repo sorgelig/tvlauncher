@@ -25,8 +25,8 @@ fixtures/luna/listLaunchPoints.json:
 	sh tools/pull-fixtures.sh $(TV)
 
 # The FFmpeg libraries of the film player (LGPL, built from FFmpeg's own source; see tools/build-ffmpeg.sh).
-FFMPEG_ARM = build/ffmpeg-arm/libavformat-plx.so.63
-$(FFMPEG_ARM):
+FFMPEG_ARM = build/ffmpeg-arm/libswresample-plx.so.7
+$(FFMPEG_ARM): tools/build-ffmpeg.sh
 	sh tools/build-ffmpeg.sh arm
 
 ffmpeg-host:
@@ -66,7 +66,7 @@ native-ipk: arm $(FFMPEG_ARM) $(LIBASS_ARM)
 	rm -rf dist/$(PKG) && mkdir -p dist/$(PKG)/lib
 	cp $(ARM_BIN) takeover.sh takeover-legacy.sh debloat.sh boot.sh native-home.py native-home-guard.sh install.sh LICENSE README.md THIRD-PARTY-NOTICES.md dist/$(PKG)/
 	cp build/ffmpeg-arm/*.so.* $(LIBASS_ARM) dist/$(PKG)/lib/
-	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.38_arm.ipk --native --payload dist/$(PKG)
+	python3 tools/build-standalone-ipk.py dist/org.sorgelig.tvlauncher.home_0.1.39_arm.ipk --native --payload dist/$(PKG)
 
 # Extra distribution packages and corresponding library sources are for public releases.
 release: native-ipk
